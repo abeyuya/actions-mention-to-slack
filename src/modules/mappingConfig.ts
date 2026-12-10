@@ -32,6 +32,29 @@ export type MappingFile = {
   [githugUsername: string]: string | undefined;
 };
 
+export const lookupSlackId = (
+  mapping: MappingFile,
+  githubName: string,
+): string | undefined => {
+  const target = githubName.toLowerCase();
+  let caseInsensitiveHit: string | undefined;
+
+  // Object.entries is used instead of mapping[githubName] because the mapping
+  // is a plain object: "constructor" or "__proto__" would hit Object.prototype.
+  for (const [key, value] of Object.entries(mapping)) {
+    if (typeof value !== "string") continue;
+    // An exact key wins so that a file listing both "alice" and "Alice"
+    // resolves each of them as written.
+    if (key === githubName) return value;
+    // GitHub logins and team slugs are case-insensitive.
+    if (caseInsensitiveHit === undefined && key.toLowerCase() === target) {
+      caseInsensitiveHit = value;
+    }
+  }
+
+  return caseInsensitiveHit;
+};
+
 export const MappingConfigRepositoryImpl = {
   downloadFromUrl: async (url: string) => {
     const response = await fetch(url);

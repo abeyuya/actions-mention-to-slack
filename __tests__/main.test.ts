@@ -93,6 +93,27 @@ describe("src/main", () => {
 
       expect(result).toEqual([]);
     });
+
+    it("resolves a username written in a different letter case", () => {
+      expect(
+        convertToSlackUsername(["GitHub_User_1", "GITHUB_USER_2"], mapping),
+      ).toEqual(["slack_user_1", "slack_user_2"]);
+    });
+
+    it("returns a Slack ID once when the same user is written in several letter cases", () => {
+      expect(
+        convertToSlackUsername(["github_user_1", "Github_User_1"], mapping),
+      ).toEqual(["slack_user_1"]);
+    });
+
+    it.each([
+      "constructor",
+      "toString",
+      "valueOf",
+      "__proto__",
+    ])("does not resolve %s to a member of Object.prototype", (githubUsername) => {
+      expect(convertToSlackUsername([githubUsername], mapping)).toEqual([]);
+    });
   });
 
   describe("execPrReviewRequestedMention", () => {
@@ -239,6 +260,52 @@ describe("src/main", () => {
       expect(call[1]).toEqual(
         `<!subteam^slack_usergroup_1> ${expectedHeadlineTail}`,
       );
+    });
+
+    it.each([
+      {
+        title: "a reviewer",
+        requested: { requested_reviewer: { login: "GitHub_User_1" } },
+        expectedMention: "<@slack_user_1>",
+      },
+      {
+        title: "a team",
+        requested: { requested_team: { name: "GitHub_Team_1" } },
+        expectedMention: "<!subteam^slack_usergroup_1>",
+      },
+    ])("mentions $title whose name differs from the mapping key in letter case", async ({
+      requested,
+      expectedMention,
+    }) => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      await exec(
+        buildPayload(requested),
+        dummyInputs,
+        dummyMapping,
+        slackMock,
+        buildOctokit([requestEvent(requested)]),
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+        `${expectedMention} ${expectedHeadlineTail}`,
+      );
+    });
+
+    it("should not call postToSlack if requested_user is named like a member of Object.prototype", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+      const requested = { requested_reviewer: { login: "constructor" } };
+
+      await exec(
+        buildPayload(requested),
+        dummyInputs,
+        dummyMapping,
+        slackMock,
+        buildOctokit([requestEvent(requested)]),
+      );
+
+      expect(slackMock.postToSlack).not.toHaveBeenCalled();
     });
 
     describe("when several reviewers are requested at once", () => {
@@ -541,6 +608,95 @@ describe("src/main", () => {
       expect(slackMock.postToSlack).not.toHaveBeenCalled();
     });
 
+    const buildCommentPayload = (
+      body: string,
+    ): Partial<typeof context.payload> => ({
+      action: "created",
+      issue: {
+        title: "issue_title",
+        number: 1,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      comment: { body, html_url: "comment_url" } as any,
+      repository: {
+        full_name: "abeyuya/github-actions-test",
+        name: "github-actions-test",
+        owner: { login: "abeyuya" },
+      },
+      sender: { login: "sender_github_username", type: "User" },
+    });
+
+    it("should call postToSlack if the mention differs from the mapping key in letter case", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      await execNormalMention(
+        buildCommentPayload("@GitHub_User_1 please review"),
+        dummyInputs,
+        dummyMapping,
+        slackMock,
+        [],
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+        /^<@slack_user_1> +sender_github_username mentioned you in /,
+      );
+    });
+
+    it("mentions a user once when the body writes the name in several letter cases", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      await execNormalMention(
+        buildCommentPayload("@github_user_1 and @GITHUB_USER_1"),
+        dummyInputs,
+        dummyMapping,
+        slackMock,
+        [],
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1].match(/<@[^>]*>/g)).toEqual(
+        ["<@slack_user_1>"],
+      );
+    });
+
+    it.each([
+      "/** @constructor */",
+      "call @toString or @valueOf",
+      "@__proto__",
+      "@hasOwnProperty @isPrototypeOf",
+    ])("should not call postToSlack for %s", async (body) => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      await execNormalMention(
+        buildCommentPayload(body),
+        dummyInputs,
+        dummyMapping,
+        slackMock,
+        [],
+      );
+
+      expect(slackMock.postToSlack).not.toHaveBeenCalled();
+    });
+
+    it("mentions only the listed user when the body also has a name inherited from Object.prototype", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      await execNormalMention(
+        buildCommentPayload("@github_user_1 see the @constructor tag"),
+        dummyInputs,
+        dummyMapping,
+        slackMock,
+        [],
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1].match(/<@[^>]*>/g)).toEqual(
+        ["<@slack_user_1>"],
+      );
+    });
+
     describe("with execReviewSubmittedMention", () => {
       describe("no mention in body", () => {
         it("should not call slack post", async () => {
@@ -713,6 +869,21 @@ describe("src/main", () => {
       );
       expect(attachmentSectionTexts(call[2].attachments)).toEqual([[body]]);
       expect(call[1]).not.toMatch(`> ${body}`);
+    });
+
+    it("should send slack mention when the PR author's login differs from the mapping key in letter case", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      const result = await execReviewSubmittedMention(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        prApprovePayload as any,
+        dummyInputs,
+        { "Abeyuya-Bot": "pr_owner_slack_user" },
+        slackMock,
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(result).toEqual("pr_owner_slack_user");
     });
 
     describe("when the reviewer is the PR author (self-review)", () => {
@@ -943,6 +1114,34 @@ describe("src/main", () => {
       expect(result).toEqual("pr_author_slack");
     });
 
+    it("should notify when the PR author's login differs from the mapping key in letter case", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      const result = await execCommentToAuthor(
+        buildIssueCommentOnPrPayload({ authorLogin: "PR_Author_GitHub" }),
+        dummyInputs,
+        dummyMapping,
+        slackMock,
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(result).toEqual("pr_author_slack");
+    });
+
+    it("should not notify when the PR author is named like a member of Object.prototype", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      const result = await execCommentToAuthor(
+        buildIssueCommentOnPrPayload({ authorLogin: "constructor" }),
+        dummyInputs,
+        dummyMapping,
+        slackMock,
+      );
+
+      expect(slackMock.postToSlack).not.toHaveBeenCalled();
+      expect(result).toBeNull();
+    });
+
     it("should not notify when the PR author is not in the mapping", async () => {
       const slackMock = { postToSlack: vi.fn() };
       const payload = buildIssueCommentOnPrPayload({
@@ -1070,6 +1269,42 @@ describe("src/main", () => {
         blocks: expect.any(Array),
       });
       expect(call[2].blocks.length).toBeGreaterThan(0);
+    });
+
+    it("resolves reviewers and teams regardless of letter case and lists unmapped names as written", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+      const octokit = buildOctokit([
+        {
+          number: 42,
+          title: "PR1",
+          html_url: "https://example.com/pr/1",
+          user: { login: "author_user" },
+          draft: false,
+          created_at: "2026-05-14T12:00:00Z",
+          labels: [],
+          requested_reviewers: [
+            { login: "GitHub_User_1" },
+            { login: "constructor" },
+          ],
+          requested_teams: [{ name: "Team-One" }],
+        },
+      ]);
+
+      await execReviewReminder(
+        dummyInputs,
+        { github_user_1: "slack_user_1", "team-one": "slack_usergroup_1" },
+        slackMock,
+        octokit,
+        "owner",
+        "repo",
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      const text = slackMock.postToSlack.mock.calls[0][1];
+      expect(text).toMatch("<@slack_user_1>");
+      expect(text).toMatch("<!subteam^slack_usergroup_1>");
+      expect(text).toMatch("`constructor`");
+      expect(text).not.toMatch("native code");
     });
 
     it("does not post when there are no pending reviews", async () => {

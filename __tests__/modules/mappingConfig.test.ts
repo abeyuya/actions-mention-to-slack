@@ -3,6 +3,7 @@ import { vi } from "vitest";
 
 import {
   isUrl,
+  lookupSlackId,
   MappingConfigRepositoryImpl,
 } from "../../src/modules/mappingConfig.js";
 
@@ -35,6 +36,65 @@ describe("mappingConfig", () => {
     it("false ./actions-mention-to-slack/test.yml", () => {
       const result = isUrl("./actions-mention-to-slack/test.yml");
       expect(result).toEqual(false);
+    });
+  });
+
+  describe("lookupSlackId", () => {
+    const mapping = MappingConfigRepositoryImpl.loadYaml(
+      [
+        'alice: "U_ALICE"',
+        'Org/Team-Slug: "S_TEAM"',
+        'bob: "U_BOB_LOWER"',
+        'Bob: "U_BOB_UPPER"',
+        "numeric: 12345",
+        "empty:",
+      ].join("\n"),
+    );
+
+    it.each([
+      ["alice", "U_ALICE"],
+      ["Alice", "U_ALICE"],
+      ["ALICE", "U_ALICE"],
+      ["org/team-slug", "S_TEAM"],
+      ["ORG/Team-Slug", "S_TEAM"],
+    ])("resolves %s regardless of letter case", (githubName, expected) => {
+      expect(lookupSlackId(mapping, githubName)).toEqual(expected);
+    });
+
+    it("prefers the key written in the same letter case", () => {
+      expect(lookupSlackId(mapping, "bob")).toEqual("U_BOB_LOWER");
+      expect(lookupSlackId(mapping, "Bob")).toEqual("U_BOB_UPPER");
+      expect(lookupSlackId(mapping, "BOB")).toEqual("U_BOB_LOWER");
+    });
+
+    it.each([
+      "constructor",
+      "Constructor",
+      "toString",
+      "valueOf",
+      "hasOwnProperty",
+      "__proto__",
+    ])("does not resolve %s inherited from Object.prototype", (githubName) => {
+      expect(lookupSlackId(mapping, githubName)).toBeUndefined();
+      expect(lookupSlackId({}, githubName)).toBeUndefined();
+    });
+
+    it("resolves a key named like an Object.prototype member when the file lists it", () => {
+      const listed = MappingConfigRepositoryImpl.loadYaml(
+        ['constructor: "U_CONSTRUCTOR"', '__proto__: "U_PROTO"'].join("\n"),
+      );
+
+      expect(lookupSlackId(listed, "constructor")).toEqual("U_CONSTRUCTOR");
+      expect(lookupSlackId(listed, "__proto__")).toEqual("U_PROTO");
+      expect(lookupSlackId(listed, "toString")).toBeUndefined();
+    });
+
+    it.each([
+      "numeric",
+      "empty",
+      "not_listed",
+    ])("returns undefined for %s, which has no string value", (githubName) => {
+      expect(lookupSlackId(mapping, githubName)).toBeUndefined();
     });
   });
 
