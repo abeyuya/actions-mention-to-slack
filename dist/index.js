@@ -40355,13 +40355,16 @@ var jsYaml = {
 
 
 
+;// CONCATENATED MODULE: ./src/modules/sleep.ts
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 ;// CONCATENATED MODULE: ./src/modules/mappingConfig.ts
+
 
 
 const pattern = /https?:\/\/[-_.!~*'()a-zA-Z0-9;/?:@&=+$,%#]+/g;
 const isUrl = (text) => pattern.test(text);
 const NOT_FOUND_RETRY_DELAYS_MS = [1000, 2000, 3000];
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const getStatus = (e) => typeof e === "object" &&
     e !== null &&
     "status" in e &&
@@ -64264,6 +64267,7 @@ const buildQuoteAttachments = (chunks) => {
 // 戻り値には強調記号 (*foo*, ~foo~) の隣接対策で ZWSP (U+200B) が含まれることがあるが、
 // Slack 上で強調を確実に機能させるための仕様 (隣接文字との連結を防ぐ) なので除去しない。
 const convertGithubMarkdownToSlackMrkdwn = (body) => (body ? slackifyMarkdown(body).trimEnd() : "");
+const formatSlackMention = (slackId, isTeam) => isTeam ? `<!subteam^${slackId}>` : `<@${slackId}>`;
 // 純正 GitHub Slack 連携の表記に揃える: `[<repo>#<number>] <title>`
 const formatIssueRef = (repoShortName, number, title) => `[${repoShortName}#${number}] ${title}`;
 const formatIssueRefLink = (url, repoShortName, number, title) => `<${url}|${formatIssueRef(repoShortName, number, title)}>`;
@@ -64281,9 +64285,9 @@ const buildSlackPostMessage = (slackIdsForMention, repoShortName, issueNumber, i
     const headline = `${mentionBlock} ${senderName} mentioned you in ${refLink}`;
     return buildHeaderWithQuotedBody(headline, githubBody);
 };
-const buildSlackReviewRequestedMessage = (reviewerSlackMention, url, repoShortName, prNumber, prTitle, requester) => {
+const buildSlackReviewRequestedMessage = (reviewerSlackMentions, url, repoShortName, prNumber, prTitle, requester) => {
     const refLink = formatIssueRefLink(url, repoShortName, prNumber, prTitle);
-    const headline = `${reviewerSlackMention} ${requester} requested your review on ${refLink}`;
+    const headline = `${reviewerSlackMentions.join(" ")} ${requester} requested your review on ${refLink}`;
     return {
         text: headline,
         blocks: [buildSection(headline)],
@@ -64562,7 +64566,7 @@ const fetchOpenReviewRequests = async (octokit, owner, repo, ignoredTerms = []) 
 };
 const buildEntryHeader = (entry) => {
     if (entry.slackId) {
-        return entry.isTeam ? `<!subteam^${entry.slackId}>` : `<@${entry.slackId}>`;
+        return formatSlackMention(entry.slackId, entry.isTeam);
     }
     return `\`${entry.githubName}\``;
 };
@@ -64586,7 +64590,112 @@ const buildReviewReminderMessage = (entries, owner, repo, now = new Date()) => {
     return { text, blocks, attachments: [] };
 };
 
+;// CONCATENATED MODULE: ./src/modules/reviewRequest.ts
+
+
+// 複数人への同時依頼は同一リクエストで記録されるためほぼ同時刻になる。
+// 秒境界をまたぐケースと、API で 1 人ずつ連続依頼するツールを拾うための許容幅。
+const BATCH_GAP_MS = 2000;
+// 代表の実行だけが取得に失敗する・自分の依頼をまだ読めないと、投稿を見送った
+// 他の実行のレビュアーに通知が届かなくなるため、1 人分に倒す前に取り直す。
+const RETRY_DELAYS_MS = [1000, 2000];
+const reviewerOf = (target) => {
+    var _a, _b;
+    if ((_a = target.requested_reviewer) === null || _a === void 0 ? void 0 : _a.login) {
+        return { name: target.requested_reviewer.login, isTeam: false };
+    }
+    if ((_b = target.requested_team) === null || _b === void 0 ? void 0 : _b.name) {
+        return { name: target.requested_team.name, isTeam: true };
+    }
+    return null;
+};
+const isSameReviewer = (a, b) => a.name === b.name && a.isTeam === b.isTeam;
+/**
+ * 自分の依頼が見つからない場合は null。
+ * `requestedAt` は実行を起動した依頼の時刻 (ms)。同じレビュアーへの依頼が複数ある
+ * ときに、起動元の依頼を特定するために使う。
+ */
+const pickReviewRequestBatch = (events, requester, me, requestedAt = Number.NaN) => {
+    // 同時依頼は created_at が同値になる。代表の判定が実行ごとに食い違うと通知が
+    // 欠落するため、レスポンスの並びに頼らず id で順序を確定させる。
+    const ordered = [...events].sort((a, b) => { var _a, _b; return ((_a = a.id) !== null && _a !== void 0 ? _a : 0) - ((_b = b.id) !== null && _b !== void 0 ? _b : 0); });
+    const requests = ordered.flatMap((event) => {
+        var _a, _b, _c, _d;
+        if (event.event !== "review_requested")
+            return [];
+        const actor = (_b = (_a = event.review_requester) === null || _a === void 0 ? void 0 : _a.login) !== null && _b !== void 0 ? _b : (_c = event.actor) === null || _c === void 0 ? void 0 : _c.login;
+        if (actor !== requester)
+            return [];
+        const reviewer = reviewerOf(event);
+        const at = Date.parse((_d = event.created_at) !== null && _d !== void 0 ? _d : "");
+        if (!reviewer || Number.isNaN(at))
+            return [];
+        return [{ reviewer, at }];
+    });
+    const mine = requests.map(({ reviewer }) => isSameReviewer(reviewer, me));
+    // 実行がキュー待ちの間に同じレビュアーが再依頼されると、最新の依頼は別の実行の
+    // ものになる。起動元の依頼を取り違えると元のグループの通知が欠落する。
+    const triggeredIndex = requests
+        .map(({ at }, i) => mine[i] && Math.abs(at - requestedAt) <= BATCH_GAP_MS)
+        .lastIndexOf(true);
+    const myIndex = triggeredIndex === -1 ? mine.lastIndexOf(true) : triggeredIndex;
+    if (myIndex === -1)
+        return null;
+    const isChainedToNext = (i) => requests[i + 1].at - requests[i].at <= BATCH_GAP_MS;
+    let start = myIndex;
+    while (start > 0 && isChainedToNext(start - 1))
+        start--;
+    let end = myIndex;
+    while (end < requests.length - 1 && isChainedToNext(end))
+        end++;
+    const reviewers = [];
+    for (const { reviewer } of requests.slice(start, end + 1)) {
+        if (!reviewers.some((r) => isSameReviewer(r, reviewer))) {
+            reviewers.push(reviewer);
+        }
+    }
+    return {
+        // 先頭ではなく末尾を代表にする。イベント一覧への反映が遅れて一部の実行が
+        // 後続の依頼を見落としても、通知の欠落ではなく重複に倒れるため。
+        isLeader: myIndex === end,
+        reviewers,
+    };
+};
+/**
+ * 同時依頼を特定できない場合は通知を落とさないよう、自分 1 人だけのバッチを返す。
+ */
+const fetchReviewRequestBatch = async (octokit, owner, repo, prNumber, requester, me, requestedAt) => {
+    for (let attempt = 0;; attempt++) {
+        const delay = RETRY_DELAYS_MS[attempt];
+        try {
+            const events = await octokit.paginate(octokit.rest.issues.listEvents, {
+                owner,
+                repo,
+                issue_number: prNumber,
+                per_page: 100,
+            });
+            const batch = pickReviewRequestBatch(events, requester, me, requestedAt);
+            if (batch)
+                return batch;
+            if (delay === undefined) {
+                core_debug("The review request of this run is not in the pull request events");
+                break;
+            }
+        }
+        catch (e) {
+            if (delay === undefined) {
+                const reason = e instanceof Error ? e.message : String(e);
+                warning(`Failed to fetch review request events: ${reason}. Falling back to a notification per reviewer. Grant \`pull-requests: read\` to the job to combine them.`);
+                break;
+            }
+        }
+        await sleep(delay);
+    }
+    return { isLeader: true, reviewers: [me] };
+};
+
 ;// CONCATENATED MODULE: ./src/main.ts
+
 
 
 
@@ -64613,28 +64722,32 @@ const convertToSlackUsername = (githubUsernames, mapping) => {
     core_debug(JSON.stringify({ slackIds }, null, 2));
     return slackIds;
 };
-const getSlackMention = (requestedSlackUserId, requestedSlackUserGroupId) => {
-    if (requestedSlackUserId) {
-        return `<@${requestedSlackUserId}>`;
-    }
-    return `<!subteam^${requestedSlackUserGroupId}>`;
-};
-const execPrReviewRequestedMention = async (payload, allInputs, mapping, slackClient) => {
-    var _a, _b;
-    const requestedGithubUsername = (_a = payload.requested_reviewer) === null || _a === void 0 ? void 0 : _a.login;
-    const requestedGithubTeam = (_b = payload.requested_team) === null || _b === void 0 ? void 0 : _b.name;
-    if (!requestedGithubUsername && !requestedGithubTeam) {
+const execPrReviewRequestedMention = async (payload, allInputs, mapping, slackClient, octokit) => {
+    var _a, _b, _c, _d, _e;
+    const { requested_reviewer, requested_team } = payload;
+    const me = reviewerOf({ requested_reviewer, requested_team });
+    if (!me) {
         throw new Error("Can not find review requested user or team.");
     }
-    const slackUserIds = convertToSlackUsername([requestedGithubUsername], mapping);
-    const slackUserGroupIds = convertToSlackUsername([requestedGithubTeam], mapping);
-    if (slackUserIds.length === 0 && slackUserGroupIds.length === 0) {
-        core_debug("finish execPrReviewRequestedMention because slackUserIds and slackUserGroupIds length === 0");
+    const info = pickupInfoFromGithubPayload(payload);
+    // GitHub はレビュアー 1 人ごとに review_requested を発火するため、同時に依頼された
+    // 分を 1 通にまとめ、代表の実行だけが通知する。
+    const batch = await fetchReviewRequestBatch(octokit, (_c = (_b = (_a = payload.repository) === null || _a === void 0 ? void 0 : _a.owner) === null || _b === void 0 ? void 0 : _b.login) !== null && _c !== void 0 ? _c : "", info.repoShortName, info.number, info.senderName, me, Date.parse((_e = (_d = payload.pull_request) === null || _d === void 0 ? void 0 : _d.updated_at) !== null && _e !== void 0 ? _e : ""));
+    if (!batch.isLeader) {
+        core_debug("finish execPrReviewRequestedMention because another run notifies this batch");
         return;
     }
-    const info = pickupInfoFromGithubPayload(payload);
-    const slackMention = getSlackMention(slackUserIds[0], slackUserGroupIds[0]);
-    const slackPayload = buildSlackReviewRequestedMessage(slackMention, info.url, info.repoShortName, info.number, info.title, info.senderName);
+    const slackMentions = [
+        ...new Set(batch.reviewers.flatMap((reviewer) => {
+            const slackId = mapping[reviewer.name];
+            return slackId ? [formatSlackMention(slackId, reviewer.isTeam)] : [];
+        })),
+    ];
+    if (slackMentions.length === 0) {
+        core_debug("finish execPrReviewRequestedMention because no reviewer is listed in mapping");
+        return;
+    }
+    const slackPayload = buildSlackReviewRequestedMessage(slackMentions, info.url, info.repoShortName, info.number, info.title, info.senderName);
     const { slackWebhookUrl, iconUrl, botName } = allInputs;
     await postSlackPayload(slackClient, slackWebhookUrl, slackPayload, {
         iconUrl,
@@ -64841,7 +64954,7 @@ const main = async () => {
             return;
         }
         if (payload.action === "review_requested") {
-            await execPrReviewRequestedMention(payload, allInputs, mapping, SlackRepositoryImpl);
+            await execPrReviewRequestedMention(payload, allInputs, mapping, SlackRepositoryImpl, getOctokit(repoToken));
             core_debug("finish execPrReviewRequestedMention()");
             return;
         }

@@ -1,13 +1,11 @@
 import { getOctokit } from "@actions/github";
 import { load } from "js-yaml";
+import { sleep } from "./sleep.js";
 
 const pattern = /https?:\/\/[-_.!~*'()a-zA-Z0-9;/?:@&=+$,%#]+/g;
 export const isUrl = (text: string) => pattern.test(text);
 
 const NOT_FOUND_RETRY_DELAYS_MS = [1000, 2000, 3000];
-
-const sleep = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const getStatus = (e: unknown) =>
   typeof e === "object" &&
