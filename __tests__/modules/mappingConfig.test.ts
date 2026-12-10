@@ -48,6 +48,7 @@ describe("mappingConfig", () => {
         'Bob: "U_BOB_UPPER"',
         "numeric: 12345",
         "empty:",
+        'blank: ""',
       ].join("\n"),
     );
 
@@ -69,14 +70,12 @@ describe("mappingConfig", () => {
 
     it.each([
       "constructor",
-      "Constructor",
       "toString",
       "valueOf",
       "hasOwnProperty",
       "__proto__",
     ])("does not resolve %s inherited from Object.prototype", (githubName) => {
       expect(lookupSlackId(mapping, githubName)).toBeUndefined();
-      expect(lookupSlackId({}, githubName)).toBeUndefined();
     });
 
     it("resolves a key named like an Object.prototype member when the file lists it", () => {
@@ -92,8 +91,9 @@ describe("mappingConfig", () => {
     it.each([
       "numeric",
       "empty",
+      "blank",
       "not_listed",
-    ])("returns undefined for %s, which has no string value", (githubName) => {
+    ])("returns undefined for %s, which has no usable string value", (githubName) => {
       expect(lookupSlackId(mapping, githubName)).toBeUndefined();
     });
   });

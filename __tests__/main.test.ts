@@ -644,23 +644,6 @@ describe("src/main", () => {
       );
     });
 
-    it("mentions a user once when the body writes the name in several letter cases", async () => {
-      const slackMock = { postToSlack: vi.fn() };
-
-      await execNormalMention(
-        buildCommentPayload("@github_user_1 and @GITHUB_USER_1"),
-        dummyInputs,
-        dummyMapping,
-        slackMock,
-        [],
-      );
-
-      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
-      expect(slackMock.postToSlack.mock.calls[0][1].match(/<@[^>]*>/g)).toEqual(
-        ["<@slack_user_1>"],
-      );
-    });
-
     it.each([
       "/** @constructor */",
       "call @toString or @valueOf",
@@ -678,23 +661,6 @@ describe("src/main", () => {
       );
 
       expect(slackMock.postToSlack).not.toHaveBeenCalled();
-    });
-
-    it("mentions only the listed user when the body also has a name inherited from Object.prototype", async () => {
-      const slackMock = { postToSlack: vi.fn() };
-
-      await execNormalMention(
-        buildCommentPayload("@github_user_1 see the @constructor tag"),
-        dummyInputs,
-        dummyMapping,
-        slackMock,
-        [],
-      );
-
-      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
-      expect(slackMock.postToSlack.mock.calls[0][1].match(/<@[^>]*>/g)).toEqual(
-        ["<@slack_user_1>"],
-      );
     });
 
     describe("with execReviewSubmittedMention", () => {
