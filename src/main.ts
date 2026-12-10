@@ -373,6 +373,26 @@ export const execCommentToAuthor = async (
   return prAuthorSlackUserId;
 };
 
+export const execMentionNotification = async (
+  payload: typeof context.payload,
+  allInputs: AllInputs,
+  mapping: MappingFile,
+  slackClient: Pick<typeof SlackRepositoryImpl, "postToSlack">,
+): Promise<void> => {
+  const sentToAuthor = needToSendReviewSubmittedMention(payload)
+    ? await execReviewSubmittedMention(payload, allInputs, mapping, slackClient)
+    : await execCommentToAuthor(payload, allInputs, mapping, slackClient);
+
+  if (sentToAuthor) {
+    debug(
+      "skip execNormalMention because the author notification mentions them",
+    );
+    return;
+  }
+
+  await execNormalMention(payload, allInputs, mapping, slackClient);
+};
+
 export const execReviewReminder = async (
   allInputs: AllInputs,
   mapping: MappingFile,
@@ -535,29 +555,13 @@ export const main = async (): Promise<void> => {
       return;
     }
 
-    const sentToAuthor = needToSendReviewSubmittedMention(payload)
-      ? await execReviewSubmittedMention(
-          payload,
-          allInputs,
-          mapping,
-          SlackRepositoryImpl,
-        )
-      : await execCommentToAuthor(
-          payload,
-          allInputs,
-          mapping,
-          SlackRepositoryImpl,
-        );
-
-    if (sentToAuthor) {
-      debug(
-        "skip execNormalMention because the author notification mentions them",
-      );
-      return;
-    }
-
-    await execNormalMention(payload, allInputs, mapping, SlackRepositoryImpl);
-    debug("finish execNormalMention()");
+    await execMentionNotification(
+      payload,
+      allInputs,
+      mapping,
+      SlackRepositoryImpl,
+    );
+    debug("finish execMentionNotification()");
   } catch (error: unknown) {
     await execPostError(error as Error, allInputs, SlackRepositoryImpl);
     warning(JSON.stringify({ payload }, null, 2));

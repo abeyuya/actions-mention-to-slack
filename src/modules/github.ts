@@ -30,8 +30,13 @@ export const pickupNewlyMentionedUsernames = (
     return [];
   }
 
-  const previous = pickupUsername(changes.body?.from ?? "");
-  return usernames.filter((username) => !previous.includes(username));
+  // GitHub の login は大文字小文字を区別しないため、表記だけの変更は増加とみなさない
+  const previous = pickupUsername(changes.body?.from ?? "").map((username) =>
+    username.toLowerCase(),
+  );
+  return usernames.filter(
+    (username) => !previous.includes(username.toLowerCase()),
+  );
 };
 
 const acceptActionTypes = {

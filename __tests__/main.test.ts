@@ -7,6 +7,7 @@ import {
   arrayDiff,
   convertToSlackUsername,
   execCommentToAuthor,
+  execMentionNotification,
   execNormalMention,
   execPostError,
   execPrReviewRequestedMention,
@@ -1084,6 +1085,69 @@ describe("src/main", () => {
       expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
       expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
         /^<@pr_author_slack> <@other_slack> commenter_github commented on /,
+      );
+    });
+  });
+
+  describe("execMentionNotification", () => {
+    const dummyInputs: AllInputs = {
+      repoToken: "",
+      configurationPath: "",
+      slackWebhookUrl: "dummy_url",
+      iconUrl: "",
+      botName: "",
+    };
+
+    const mapping = {
+      "abeyuya-bot": "pr_owner_slack_user",
+      github_user: "slack_user_id_1",
+    };
+
+    const buildReviewPayload = (overrides: {
+      body: string;
+      reviewer?: string;
+    }) => {
+      const payload = structuredClone(prApprovePayload);
+      payload.review.body = overrides.body;
+      if (overrides.reviewer) {
+        payload.sender.login = overrides.reviewer;
+      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return payload as any;
+    };
+
+    it("posts a single message for a review that mentions someone else", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      await execMentionNotification(
+        buildReviewPayload({ body: "LGTM. @github_user please check too" }),
+        dummyInputs,
+        mapping,
+        slackMock,
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+        /^<@pr_owner_slack_user> <@slack_user_id_1> abeyuya approved /,
+      );
+    });
+
+    it("falls back to the mention message when the author is not notified", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      await execMentionNotification(
+        buildReviewPayload({
+          body: "@github_user please check",
+          reviewer: "abeyuya-bot",
+        }),
+        dummyInputs,
+        mapping,
+        slackMock,
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+        /^<@slack_user_id_1> abeyuya-bot mentioned you in /,
       );
     });
   });
