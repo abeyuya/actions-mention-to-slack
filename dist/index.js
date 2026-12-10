@@ -64655,8 +64655,8 @@ const buildReviewReminderMessage = (entries, owner, repo, now = new Date()) => {
 // 複数人への同時依頼は同一リクエストで記録されるためほぼ同時刻になる。
 // 秒境界をまたぐケースと、API で 1 人ずつ連続依頼するツールを拾うための許容幅。
 const BATCH_GAP_MS = 2000;
-// 代表の実行だけが取得に失敗する・自分の依頼をまだ読めないと、投稿を見送った
-// 他の実行のレビュアーに通知が届かなくなるため、1 人分に倒す前に取り直す。
+// 取得に失敗した・自分の依頼をまだ読めないときの送り先は、以前から依頼中の人も
+// 含めて重複しやすいため、その前に取り直す。
 const RETRY_DELAYS_MS = [1000, 2000];
 const reviewerOf = (target) => {
     var _a, _b;
@@ -64669,6 +64669,14 @@ const reviewerOf = (target) => {
     return null;
 };
 const isSameReviewer = (a, b) => a.name === b.name && a.isTeam === b.isTeam;
+const uniqReviewers = (reviewers) => reviewers.filter((reviewer, i) => reviewers.findIndex((r) => isSameReviewer(r, reviewer)) === i);
+const pendingReviewersOf = (pullRequest) => {
+    var _a, _b;
+    return [
+        ...((_a = pullRequest === null || pullRequest === void 0 ? void 0 : pullRequest.requested_reviewers) !== null && _a !== void 0 ? _a : []).flatMap((r) => r.login ? [{ name: r.login, isTeam: false }] : []),
+        ...((_b = pullRequest === null || pullRequest === void 0 ? void 0 : pullRequest.requested_teams) !== null && _b !== void 0 ? _b : []).flatMap((t) => t.name ? [{ name: t.name, isTeam: true }] : []),
+    ];
+};
 /**
  * 自分の依頼が見つからない場合は null。
  * `requestedAt` は実行を起動した依頼の時刻 (ms)。同じレビュアーへの依頼が複数ある
@@ -64707,12 +64715,7 @@ const pickReviewRequestBatch = (events, requester, me, requestedAt = Number.NaN)
     let end = myIndex;
     while (end < requests.length - 1 && isChainedToNext(end))
         end++;
-    const reviewers = [];
-    for (const { reviewer } of requests.slice(start, end + 1)) {
-        if (!reviewers.some((r) => isSameReviewer(r, reviewer))) {
-            reviewers.push(reviewer);
-        }
-    }
+    const reviewers = uniqReviewers(requests.slice(start, end + 1).map(({ reviewer }) => reviewer));
     return {
         // 先頭ではなく末尾を代表にする。イベント一覧への反映が遅れて一部の実行が
         // 後続の依頼を見落としても、通知の欠落ではなく重複に倒れるため。
@@ -64721,9 +64724,18 @@ const pickReviewRequestBatch = (events, requester, me, requestedAt = Number.NaN)
     };
 };
 /**
- * 同時依頼を特定できない場合は通知を落とさないよう、自分 1 人だけのバッチを返す。
+ * 同時依頼を特定できない場合、反映の遅れや一時的な失敗なら `pending` (イベント発生
+ * 時点で依頼中のレビュアー) と自分を、権限不足などでは自分 1 人だけを返す。
  */
-const fetchReviewRequestBatch = async (octokit, owner, repo, prNumber, requester, me, requestedAt) => {
+const fetchReviewRequestBatch = async (octokit, owner, repo, prNumber, requester, me, pending, requestedAt) => {
+    const alone = { isLeader: true, reviewers: [me] };
+    // 代表の実行が自分の依頼を特定できなくても、他の実行は代表が通知すると判断して
+    // 投稿を見送る。同時依頼の分はまとめてイベント一覧に反映されるため、一覧に頼らず
+    // payload の依頼中レビュアー全員に送る。以前から依頼中の人への重複は許容する。
+    const everyPending = {
+        isLeader: true,
+        reviewers: uniqReviewers([...pending, me]),
+    };
     for (let attempt = 0;; attempt++) {
         const delay = RETRY_DELAYS_MS[attempt];
         try {
@@ -64737,21 +64749,58 @@ const fetchReviewRequestBatch = async (octokit, owner, repo, prNumber, requester
             if (batch)
                 return batch;
             if (delay === undefined) {
+                // 自分の依頼が見えているのに依頼者が一致しないなら、反映の遅れではない。
+                // 他の実行も同じく特定できず各自が送るため、全員に広げると重複が増えるだけになる。
+                if (isRequestedAround(events, me, requestedAt)) {
+                    core_debug("The review request of this run was made by someone other than the sender");
+                    return alone;
+                }
                 core_debug("The review request of this run is not in the pull request events");
-                break;
+                return everyPending;
             }
         }
         catch (e) {
+            // 一時的な 404 もあり得るため、権限不足かどうかは取り直しきってから判断する。
             if (delay === undefined) {
+                // 権限不足は全実行で同じく失敗し、どの実行も投稿を見送らない。
+                const isPermanent = isPermissionError(e);
                 const reason = e instanceof Error ? e.message : String(e);
-                warning(`Failed to fetch review request events: ${reason}. Falling back to a notification per reviewer. Grant \`pull-requests: read\` to the job to combine them.`);
-                break;
+                warning(isPermanent
+                    ? `Failed to fetch review request events: ${reason}. Falling back to a notification per reviewer. Grant \`pull-requests: read\` to the job to combine them.`
+                    : `Failed to fetch review request events: ${reason}. Falling back to notifying every pending reviewer of this pull request.`);
+                return isPermanent ? alone : everyPending;
             }
         }
         await sleep(delay);
     }
-    return { isLeader: true, reviewers: [me] };
 };
+// secondary rate limit も 403 で返る。代表の実行だけで起こり得るため権限不足と区別する。
+const isPermissionError = (e) => {
+    if (typeof e !== "object" || e === null || !("status" in e))
+        return false;
+    if (![401, 403, 404].includes(Number(e.status)))
+        return false;
+    const message = e instanceof Error ? e.message : "";
+    const headers = "response" in e &&
+        typeof e.response === "object" &&
+        e.response !== null &&
+        "headers" in e.response
+        ? e.response.headers
+        : {};
+    return !(/rate limit/i.test(message) ||
+        headers["retry-after"] !== undefined ||
+        headers["x-ratelimit-remaining"] === "0");
+};
+const isRequestedAround = (events, me, requestedAt = Number.NaN) => events.some((event) => {
+    var _a;
+    if (event.event !== "review_requested")
+        return false;
+    const reviewer = reviewerOf(event);
+    return (reviewer !== null &&
+        isSameReviewer(reviewer, me) &&
+        // 起動元の時刻が分からないと過去の依頼と区別できず、欠落に倒れうるため一致させない
+        Math.abs(Date.parse((_a = event.created_at) !== null && _a !== void 0 ? _a : "") - requestedAt) <= BATCH_GAP_MS);
+});
 
 ;// CONCATENATED MODULE: ./src/main.ts
 
@@ -64789,7 +64838,7 @@ const withMentionedSlackIds = (authorSlackId, payload, body, mapping) => [
     ]),
 ];
 const execPrReviewRequestedMention = async (payload, allInputs, mapping, slackClient, octokit) => {
-    var _a, _b, _c, _d, _e;
+    var _a, _b, _c, _d, _e, _f, _g;
     const { requested_reviewer, requested_team } = payload;
     const me = reviewerOf({ requested_reviewer, requested_team });
     if (!me) {
@@ -64798,7 +64847,10 @@ const execPrReviewRequestedMention = async (payload, allInputs, mapping, slackCl
     const info = pickupInfoFromGithubPayload(payload);
     // GitHub はレビュアー 1 人ごとに review_requested を発火するため、同時に依頼された
     // 分を 1 通にまとめ、代表の実行だけが通知する。
-    const batch = await fetchReviewRequestBatch(octokit, (_c = (_b = (_a = payload.repository) === null || _a === void 0 ? void 0 : _a.owner) === null || _b === void 0 ? void 0 : _b.login) !== null && _c !== void 0 ? _c : "", info.repoShortName, info.number, info.senderName, me, Date.parse((_e = (_d = payload.pull_request) === null || _d === void 0 ? void 0 : _d.updated_at) !== null && _e !== void 0 ? _e : ""));
+    const batch = await fetchReviewRequestBatch(octokit, (_c = (_b = (_a = payload.repository) === null || _a === void 0 ? void 0 : _a.owner) === null || _b === void 0 ? void 0 : _b.login) !== null && _c !== void 0 ? _c : "", info.repoShortName, info.number, info.senderName, me, pendingReviewersOf({
+        requested_reviewers: (_d = payload.pull_request) === null || _d === void 0 ? void 0 : _d.requested_reviewers,
+        requested_teams: (_e = payload.pull_request) === null || _e === void 0 ? void 0 : _e.requested_teams,
+    }), Date.parse((_g = (_f = payload.pull_request) === null || _f === void 0 ? void 0 : _f.updated_at) !== null && _g !== void 0 ? _g : ""));
     if (!batch.isLeader) {
         core_debug("finish execPrReviewRequestedMention because another run notifies this batch");
         return;

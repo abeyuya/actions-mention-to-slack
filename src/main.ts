@@ -21,6 +21,7 @@ import {
 } from "./modules/reviewReminder.js";
 import {
   fetchReviewRequestBatch,
+  pendingReviewersOf,
   reviewerOf,
 } from "./modules/reviewRequest.js";
 import {
@@ -136,6 +137,10 @@ export const execPrReviewRequestedMention = async (
     info.number,
     info.senderName,
     me,
+    pendingReviewersOf({
+      requested_reviewers: payload.pull_request?.requested_reviewers,
+      requested_teams: payload.pull_request?.requested_teams,
+    }),
     Date.parse(payload.pull_request?.updated_at ?? ""),
   );
 

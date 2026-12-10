@@ -29,8 +29,8 @@ type IssueEventLike = ReviewRequestTarget & {
 // 秒境界をまたぐケースと、API で 1 人ずつ連続依頼するツールを拾うための許容幅。
 const BATCH_GAP_MS = 2000;
 
-// 代表の実行だけが取得に失敗する・自分の依頼をまだ読めないと、投稿を見送った
-// 他の実行のレビュアーに通知が届かなくなるため、1 人分に倒す前に取り直す。
+// 取得に失敗した・自分の依頼をまだ読めないときの送り先は、以前から依頼中の人も
+// 含めて重複しやすいため、その前に取り直す。
 const RETRY_DELAYS_MS = [1000, 2000];
 
 export const reviewerOf = (target: ReviewRequestTarget): Reviewer | null => {
@@ -45,6 +45,28 @@ export const reviewerOf = (target: ReviewRequestTarget): Reviewer | null => {
 
 const isSameReviewer = (a: Reviewer, b: Reviewer): boolean =>
   a.name === b.name && a.isTeam === b.isTeam;
+
+const uniqReviewers = (reviewers: Reviewer[]): Reviewer[] =>
+  reviewers.filter(
+    (reviewer, i) =>
+      reviewers.findIndex((r) => isSameReviewer(r, reviewer)) === i,
+  );
+
+type PullRequestLike = {
+  requested_reviewers?: { login?: string | null }[] | null;
+  requested_teams?: { name?: string | null }[] | null;
+};
+
+export const pendingReviewersOf = (
+  pullRequest: PullRequestLike | undefined,
+): Reviewer[] => [
+  ...(pullRequest?.requested_reviewers ?? []).flatMap((r) =>
+    r.login ? [{ name: r.login, isTeam: false }] : [],
+  ),
+  ...(pullRequest?.requested_teams ?? []).flatMap((t) =>
+    t.name ? [{ name: t.name, isTeam: true }] : [],
+  ),
+];
 
 /**
  * 自分の依頼が見つからない場合は null。
@@ -89,12 +111,9 @@ export const pickReviewRequestBatch = (
   let end = myIndex;
   while (end < requests.length - 1 && isChainedToNext(end)) end++;
 
-  const reviewers: Reviewer[] = [];
-  for (const { reviewer } of requests.slice(start, end + 1)) {
-    if (!reviewers.some((r) => isSameReviewer(r, reviewer))) {
-      reviewers.push(reviewer);
-    }
-  }
+  const reviewers = uniqReviewers(
+    requests.slice(start, end + 1).map(({ reviewer }) => reviewer),
+  );
 
   return {
     // 先頭ではなく末尾を代表にする。イベント一覧への反映が遅れて一部の実行が
@@ -105,7 +124,8 @@ export const pickReviewRequestBatch = (
 };
 
 /**
- * 同時依頼を特定できない場合は通知を落とさないよう、自分 1 人だけのバッチを返す。
+ * 同時依頼を特定できない場合、反映の遅れや一時的な失敗なら `pending` (イベント発生
+ * 時点で依頼中のレビュアー) と自分を、権限不足などでは自分 1 人だけを返す。
  */
 export const fetchReviewRequestBatch = async (
   octokit: ReturnType<typeof getOctokit>,
@@ -114,8 +134,18 @@ export const fetchReviewRequestBatch = async (
   prNumber: number,
   requester: string,
   me: Reviewer,
+  pending: Reviewer[],
   requestedAt?: number,
 ): Promise<ReviewRequestBatch> => {
+  const alone = { isLeader: true, reviewers: [me] };
+  // 代表の実行が自分の依頼を特定できなくても、他の実行は代表が通知すると判断して
+  // 投稿を見送る。同時依頼の分はまとめてイベント一覧に反映されるため、一覧に頼らず
+  // payload の依頼中レビュアー全員に送る。以前から依頼中の人への重複は許容する。
+  const everyPending = {
+    isLeader: true,
+    reviewers: uniqReviewers([...pending, me]),
+  };
+
   for (let attempt = 0; ; attempt++) {
     const delay = RETRY_DELAYS_MS[attempt];
 
@@ -130,23 +160,69 @@ export const fetchReviewRequestBatch = async (
       const batch = pickReviewRequestBatch(events, requester, me, requestedAt);
       if (batch) return batch;
       if (delay === undefined) {
+        // 自分の依頼が見えているのに依頼者が一致しないなら、反映の遅れではない。
+        // 他の実行も同じく特定できず各自が送るため、全員に広げると重複が増えるだけになる。
+        if (isRequestedAround(events, me, requestedAt)) {
+          debug(
+            "The review request of this run was made by someone other than the sender",
+          );
+          return alone;
+        }
         debug(
           "The review request of this run is not in the pull request events",
         );
-        break;
+        return everyPending;
       }
     } catch (e) {
+      // 一時的な 404 もあり得るため、権限不足かどうかは取り直しきってから判断する。
       if (delay === undefined) {
+        // 権限不足は全実行で同じく失敗し、どの実行も投稿を見送らない。
+        const isPermanent = isPermissionError(e);
         const reason = e instanceof Error ? e.message : String(e);
         warning(
-          `Failed to fetch review request events: ${reason}. Falling back to a notification per reviewer. Grant \`pull-requests: read\` to the job to combine them.`,
+          isPermanent
+            ? `Failed to fetch review request events: ${reason}. Falling back to a notification per reviewer. Grant \`pull-requests: read\` to the job to combine them.`
+            : `Failed to fetch review request events: ${reason}. Falling back to notifying every pending reviewer of this pull request.`,
         );
-        break;
+        return isPermanent ? alone : everyPending;
       }
     }
 
     await sleep(delay);
   }
-
-  return { isLeader: true, reviewers: [me] };
 };
+
+// secondary rate limit も 403 で返る。代表の実行だけで起こり得るため権限不足と区別する。
+const isPermissionError = (e: unknown): boolean => {
+  if (typeof e !== "object" || e === null || !("status" in e)) return false;
+  if (![401, 403, 404].includes(Number(e.status))) return false;
+  const message = e instanceof Error ? e.message : "";
+  const headers =
+    "response" in e &&
+    typeof e.response === "object" &&
+    e.response !== null &&
+    "headers" in e.response
+      ? (e.response.headers as Record<string, string | undefined>)
+      : {};
+  return !(
+    /rate limit/i.test(message) ||
+    headers["retry-after"] !== undefined ||
+    headers["x-ratelimit-remaining"] === "0"
+  );
+};
+
+const isRequestedAround = (
+  events: IssueEventLike[],
+  me: Reviewer,
+  requestedAt = Number.NaN,
+): boolean =>
+  events.some((event) => {
+    if (event.event !== "review_requested") return false;
+    const reviewer = reviewerOf(event);
+    return (
+      reviewer !== null &&
+      isSameReviewer(reviewer, me) &&
+      // 起動元の時刻が分からないと過去の依頼と区別できず、欠落に倒れうるため一致させない
+      Math.abs(Date.parse(event.created_at ?? "") - requestedAt) <= BATCH_GAP_MS
+    );
+  });

@@ -480,31 +480,245 @@ describe("src/main", () => {
       expect(warning).not.toHaveBeenCalled();
     });
 
-    it("falls back to a single notification when the events can not be fetched", async () => {
+    it("posts a message per reviewer when the token can not read the events", async () => {
       const slackMock = {
         postToSlack: vi.fn(),
       };
-
-      const octokit = buildOctokit(
+      const forbidden = Object.assign(
         new Error("Resource not accessible by integration"),
+        { status: 403 },
       );
 
-      await exec(
-        buildPayload({ requested_reviewer: { login: "github_user_1" } }),
-        dummyInputs,
-        dummyMapping,
-        slackMock,
-        octokit,
-      );
+      for (const login of ["github_user_1", "github_user_2"]) {
+        const octokit = buildOctokit(forbidden);
+        const payload = buildPayload({ requested_reviewer: { login } });
+        await exec(
+          {
+            ...payload,
+            pull_request: {
+              ...payload.pull_request,
+              requested_reviewers: [
+                { login: "github_user_1" },
+                { login: "github_user_2" },
+              ],
+            },
+          },
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          octokit,
+        );
+        expect(octokit.paginate).toHaveBeenCalledTimes(3);
+      }
 
-      expect(octokit.paginate).toHaveBeenCalledTimes(3);
-      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
-      expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+      expect(slackMock.postToSlack.mock.calls.map((call) => call[1])).toEqual([
         `<@slack_user_1> ${expectedHeadlineTail}`,
-      );
+        `<@slack_user_2> ${expectedHeadlineTail}`,
+      ]);
       expect(warning).toHaveBeenCalledWith(
         expect.stringContaining("Resource not accessible by integration"),
       );
+    });
+
+    describe("when the last request's run can not identify its request", () => {
+      const pendingPayload = (requested: Partial<typeof context.payload>) => {
+        const payload = buildPayload(requested);
+        return {
+          ...payload,
+          pull_request: {
+            ...payload.pull_request,
+            updated_at: "2026-05-17T12:00:00Z",
+            requested_reviewers: [
+              { login: "github_user_1" },
+              { login: "github_user_2" },
+            ],
+            requested_teams: [{ name: "github_team_1" }],
+          },
+        };
+      };
+
+      it("notifies every pending reviewer so the others that saw the batch are not dropped", async () => {
+        const slackMock = {
+          postToSlack: vi.fn(),
+        };
+        const batch = [
+          requestEvent({ requested_reviewer: { login: "github_user_1" } }),
+          requestEvent({ requested_reviewer: { login: "github_user_2" } }),
+        ];
+
+        await exec(
+          pendingPayload({ requested_reviewer: { login: "github_user_2" } }),
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          buildOctokit([]),
+        );
+        await exec(
+          pendingPayload({ requested_reviewer: { login: "github_user_1" } }),
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          buildOctokit(batch),
+        );
+
+        expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+        expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+          `<@slack_user_1> <@slack_user_2> <!subteam^slack_usergroup_1> ${expectedHeadlineTail}`,
+        );
+      });
+
+      it("retries a 404 before treating it as missing permission", async () => {
+        const slackMock = {
+          postToSlack: vi.fn(),
+        };
+        const octokit = buildOctokit(
+          Object.assign(new Error("Not Found"), { status: 404 }),
+          [
+            requestEvent({ requested_reviewer: { login: "github_user_1" } }),
+            requestEvent({ requested_reviewer: { login: "github_user_2" } }),
+          ],
+        );
+
+        await exec(
+          pendingPayload({ requested_reviewer: { login: "github_user_2" } }),
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          octokit,
+        );
+
+        expect(octokit.paginate).toHaveBeenCalledTimes(2);
+        expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+          `<@slack_user_1> <@slack_user_2> ${expectedHeadlineTail}`,
+        );
+      });
+
+      it("notifies every pending reviewer when the request time is unknown, as an older request can not be told apart", async () => {
+        const slackMock = {
+          postToSlack: vi.fn(),
+        };
+        const payload = pendingPayload({
+          requested_reviewer: { login: "github_user_2" },
+        });
+
+        await exec(
+          {
+            ...payload,
+            pull_request: { ...payload.pull_request, updated_at: undefined },
+          },
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          buildOctokit([
+            {
+              ...requestEvent(
+                { requested_reviewer: { login: "github_user_2" } },
+                "2026-04-17T12:00:00Z",
+              ),
+              actor: { login: "someone_else" },
+            },
+          ]),
+        );
+
+        expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+          `<@slack_user_1> <@slack_user_2> <!subteam^slack_usergroup_1> ${expectedHeadlineTail}`,
+        );
+      });
+
+      it.each([
+        ["retry-after", { "retry-after": "60" }],
+        ["x-ratelimit-remaining", { "x-ratelimit-remaining": "0" }],
+      ])("treats a 403 with the %s header as a temporary failure", async (_, headers) => {
+        const slackMock = {
+          postToSlack: vi.fn(),
+        };
+        const octokit = buildOctokit(
+          Object.assign(new Error("Forbidden"), {
+            status: 403,
+            response: { headers },
+          }),
+        );
+
+        await exec(
+          pendingPayload({ requested_reviewer: { login: "github_user_2" } }),
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          octokit,
+        );
+
+        expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+          `<@slack_user_1> <@slack_user_2> <!subteam^slack_usergroup_1> ${expectedHeadlineTail}`,
+        );
+      });
+
+      it("treats a secondary rate limit as a temporary failure", async () => {
+        const slackMock = {
+          postToSlack: vi.fn(),
+        };
+        const octokit = buildOctokit(
+          Object.assign(new Error("You have exceeded a secondary rate limit"), {
+            status: 403,
+          }),
+        );
+
+        await exec(
+          pendingPayload({ requested_reviewer: { login: "github_user_2" } }),
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          octokit,
+        );
+
+        expect(octokit.paginate).toHaveBeenCalledTimes(3);
+        expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+          `<@slack_user_1> <@slack_user_2> <!subteam^slack_usergroup_1> ${expectedHeadlineTail}`,
+        );
+      });
+
+      it("notifies only its reviewer when its request is visible but made by someone else", async () => {
+        const slackMock = {
+          postToSlack: vi.fn(),
+        };
+
+        await exec(
+          pendingPayload({ requested_reviewer: { login: "github_user_2" } }),
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          buildOctokit([
+            {
+              ...requestEvent({
+                requested_reviewer: { login: "github_user_2" },
+              }),
+              actor: { login: "someone_else" },
+            },
+          ]),
+        );
+
+        expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+          `<@slack_user_2> ${expectedHeadlineTail}`,
+        );
+      });
+
+      it("notifies every pending reviewer when the events can not be fetched", async () => {
+        const slackMock = {
+          postToSlack: vi.fn(),
+        };
+
+        await exec(
+          pendingPayload({ requested_team: { name: "github_team_1" } }),
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          buildOctokit(new Error("Server Error")),
+        );
+
+        expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+        expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+          `<@slack_user_1> <@slack_user_2> <!subteam^slack_usergroup_1> ${expectedHeadlineTail}`,
+        );
+      });
     });
   });
 
