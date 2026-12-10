@@ -30,10 +30,14 @@ export const pickupNewlyMentionedUsernames = (
     return [];
   }
 
-  // mapping のキーは大文字小文字を区別する。表記を直して初めて通知先が決まる場合があるため、
-  // 表記だけの変更も増えたメンションとして扱う。
-  const previous = pickupUsername(changes.body?.from ?? "");
-  return usernames.filter((username) => !previous.includes(username));
+  // GitHub の login も mapping の照合も大文字小文字を区別しないので、表記だけの変更は
+  // 同じ相手へのメンションとして扱い、再通知しない。
+  const previous = pickupUsername(changes.body?.from ?? "").map((username) =>
+    username.toLowerCase(),
+  );
+  return usernames.filter(
+    (username) => !previous.includes(username.toLowerCase()),
+  );
 };
 
 const acceptActionTypes = {

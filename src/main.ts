@@ -10,6 +10,7 @@ import {
 } from "./modules/github.js";
 import {
   isUrl,
+  lookupSlackId,
   MappingConfigRepositoryImpl,
   type MappingFile,
 } from "./modules/mappingConfig.js";
@@ -75,9 +76,12 @@ export const convertToSlackUsername = (
 ): string[] => {
   debug(JSON.stringify({ githubUsernames }, null, 2));
 
-  const slackIds = githubUsernames
-    .map((githubUsername) => mapping[githubUsername])
-    .filter((slackId) => slackId !== undefined) as string[];
+  // "@Alice @alice" は同じ Slack ID に解決されるので、重複を除く
+  const slackIds = uniq(
+    githubUsernames.flatMap(
+      (githubUsername) => lookupSlackId(mapping, githubUsername) ?? [],
+    ),
+  );
 
   debug(JSON.stringify({ slackIds }, null, 2));
 
@@ -89,11 +93,9 @@ const pickupMentionedSlackIds = (
   body: string | null,
   mapping: MappingFile,
 ): string[] =>
-  uniq(
-    convertToSlackUsername(
-      pickupNewlyMentionedUsernames(payload, body ?? ""),
-      mapping,
-    ),
+  convertToSlackUsername(
+    pickupNewlyMentionedUsernames(payload, body ?? ""),
+    mapping,
   );
 
 // 作者宛ての通知に本文中のメンションも載せ、1 つのイベントで 2 通にならないようにする
@@ -146,7 +148,7 @@ export const execPrReviewRequestedMention = async (
 
   const slackMentions = uniq(
     batch.reviewers.flatMap((reviewer) => {
-      const slackId = mapping[reviewer.name];
+      const slackId = lookupSlackId(mapping, reviewer.name);
       return slackId ? [formatSlackMention(slackId, reviewer.isTeam)] : [];
     }),
   );
@@ -410,7 +412,7 @@ export const execReviewReminder = async (
 
   const entries: ReminderEntry[] = raw.map((r) => ({
     ...r,
-    slackId: mapping[r.githubName],
+    slackId: lookupSlackId(mapping, r.githubName),
   }));
 
   const payload = buildReviewReminderMessage(entries, owner, repo);
