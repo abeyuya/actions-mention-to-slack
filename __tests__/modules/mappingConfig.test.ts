@@ -94,6 +94,7 @@ describe("mappingConfig", () => {
         ["a boolean", "true"],
         ["a list", '- alice: "U_ALICE"\n- bob: "U_BOB"\n'],
         ["a timestamp", "2020-01-01"],
+        ["a non-mapping value", "!!binary aGVsbG8="],
       ])("rejects %s document", (kind, data) => {
         expect(() => MappingConfigRepositoryImpl.loadYaml(data)).toThrow(
           `Invalid mapping config: expected a YAML mapping of GitHub username to Slack member ID, but got ${kind}`,
@@ -203,6 +204,17 @@ describe("mappingConfig", () => {
           'Failed to load configuration file ".github/mention-to-slack.yml" at ref abc123: [404] Not Found',
         );
         expect(getContent).toHaveBeenCalledTimes(1);
+      });
+
+      it("should throw instead of loading an empty mapping when the file is over 1 MB", async () => {
+        const getContent = vi
+          .fn()
+          .mockResolvedValue({ data: { content: "", encoding: "none" } });
+        mockGetContent(getContent);
+
+        await expect(load()).rejects.toThrow(
+          'Failed to load configuration file ".github/mention-to-slack.yml" at ref abc123: The file is too large for the GitHub contents API (over 1 MB)',
+        );
       });
 
       it("should include the path when the path is not a file", async () => {

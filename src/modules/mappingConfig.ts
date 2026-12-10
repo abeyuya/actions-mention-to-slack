@@ -2,21 +2,20 @@ import { getOctokit } from "@actions/github";
 import { load } from "js-yaml";
 import { sleep } from "./sleep.js";
 
-// No `g` flag: a global regex keeps lastIndex between test() calls, so the
+// Must not be global: test() on a global regex resumes from lastIndex, so the
 // same input would alternate between true and false.
 const pattern = /^https?:\/\/[-_.!~*'()a-zA-Z0-9;/?:@&=+$,%#]+/;
 export const isUrl = (text: string) => pattern.test(text);
 
-// YAML timestamps and binaries are loaded as Date / Uint8Array, which are
-// objects but not mappings, so typeof alone is not enough.
-const isPlainObject = (value: unknown) =>
-  Object.prototype.toString.call(value) === "[object Object]";
-
-const describeYamlValue = (value: unknown) => {
+// YAML timestamps and binaries are loaded as Date / Uint8Array, so
+// typeof "object" alone does not mean a mapping.
+const describeNonMapping = (value: unknown) => {
   if (Array.isArray(value)) return "a list";
   if (value instanceof Date) return "a timestamp";
-  if (typeof value === "object") return "a non-mapping value";
-  return `a ${typeof value}`;
+  if (typeof value !== "object") return `a ${typeof value}`;
+  return Object.prototype.toString.call(value) === "[object Object]"
+    ? undefined
+    : "a non-mapping value";
 };
 
 const NOT_FOUND_RETRY_DELAYS_MS = [1000, 2000, 3000];
@@ -66,12 +65,13 @@ export const MappingConfigRepositoryImpl = {
       return {};
     }
 
-    if (!isPlainObject(configObject)) {
+    const nonMapping = describeNonMapping(configObject);
+    if (nonMapping !== undefined) {
       // The file content is intentionally left out: this message is posted to
       // Slack and used as the title of the prefilled issue on this action's
       // public repository.
       throw new Error(
-        `Invalid mapping config: expected a YAML mapping of GitHub username to Slack member ID, but got ${describeYamlValue(configObject)}`,
+        `Invalid mapping config: expected a YAML mapping of GitHub username to Slack member ID, but got ${nonMapping}`,
       );
     }
 
@@ -120,6 +120,13 @@ export const MappingConfigRepositoryImpl = {
       const response = await fetchContent();
       if (!("content" in response.data)) {
         throw new Error("Unexpected response: the path is not a file");
+      }
+      // Over 1 MB the contents API answers with an empty content and encoding
+      // "none", which would otherwise be read as an empty mapping.
+      if (response.data.encoding === "none") {
+        throw new Error(
+          "The file is too large for the GitHub contents API (over 1 MB)",
+        );
       }
       content = response.data.content;
     } catch (e) {
