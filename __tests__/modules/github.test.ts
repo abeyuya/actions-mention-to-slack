@@ -2,7 +2,7 @@ import type { context } from "@actions/github";
 import {
   isSupportedEvent,
   pickupInfoFromGithubPayload,
-  pickupNewlyMentionedUsernames,
+  pickupPreviouslyMentionedUsernames,
   pickupUsername,
 } from "../../src/modules/github.js";
 
@@ -10,75 +10,60 @@ import { realPayload } from "../fixture/real-payload-20211017.js";
 import { prApprovePayload } from "../fixture/real-payload-20211024-pr-approve.js";
 
 describe("modules/github", () => {
-  describe("pickupNewlyMentionedUsernames", () => {
+  describe("pickupPreviouslyMentionedUsernames", () => {
     it.each([
       {
-        title: "returns every mention when the event is not an edit",
+        title: "returns nothing when the event is not an edit",
         payload: { action: "created" },
         body: "@alice @bob",
-        expected: ["alice", "bob"],
+        expected: [],
       },
       {
-        title: "returns only the mentions added to an edited issue body",
+        title: "returns the mentions of the issue body before the edit",
         payload: {
           action: "edited",
           issue: { number: 1 },
           changes: { body: { from: "@alice please check" } },
         },
         body: "@alice @bob please check",
-        expected: ["bob"],
+        expected: ["alice"],
       },
       {
-        title: "returns only the mentions added to an edited pull request body",
+        title: "returns the mentions of the pull request body before the edit",
         payload: {
           action: "edited",
           pull_request: { number: 1 },
-          changes: { body: { from: "cc @alice" } },
+          changes: { body: { from: "cc @alice @bob" } },
         },
-        body: "cc @alice @carol",
-        expected: ["carol"],
+        body: "cc @alice",
+        expected: ["alice", "bob"],
       },
       {
-        title: "returns nothing when the edit only removes a mention",
-        payload: {
-          action: "edited",
-          changes: { body: { from: "@alice @bob" } },
-        },
-        body: "@alice",
-        expected: [],
-      },
-      {
-        title: "ignores a change in the letter case of a mention",
-        payload: {
-          action: "edited",
-          changes: { body: { from: "@alice" } },
-        },
-        body: "@Alice",
-        expected: [],
-      },
-      {
-        title: "returns nothing when the body was not edited",
+        title:
+          "returns the mentions of the current body when it was not edited",
         payload: {
           action: "edited",
           changes: { title: { from: "old title" } },
         },
         body: "@alice",
+        expected: ["alice"],
+      },
+      {
+        title: "returns nothing when the previous body was empty",
+        payload: { action: "edited", changes: { body: { from: null } } },
+        body: "@alice",
         expected: [],
       },
       {
-        title: "returns every mention when the previous body was empty",
-        payload: { action: "edited", changes: { body: { from: null } } },
-        body: "@alice",
-        expected: ["alice"],
-      },
-      {
-        title: "returns every mention when the payload has no changes",
+        title: "returns nothing when the payload has no changes",
         payload: { action: "edited" },
         body: "@alice",
-        expected: ["alice"],
+        expected: [],
       },
     ])("$title", ({ payload, body, expected }) => {
-      expect(pickupNewlyMentionedUsernames(payload, body)).toEqual(expected);
+      expect(pickupPreviouslyMentionedUsernames(payload, body)).toEqual(
+        expected,
+      );
     });
   });
 

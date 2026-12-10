@@ -13,30 +13,19 @@ export const pickupUsername = (text: string): string[] => {
   return uniq(hits).map((username) => username.replace("@", ""));
 };
 
-export const pickupNewlyMentionedUsernames = (
+// 編集前の本文でメンション済みだったユーザー。編集のたびに全員へ再通知しないために使う
+export const pickupPreviouslyMentionedUsernames = (
   payload: Partial<typeof context.payload>,
   body: string,
 ): string[] => {
-  const usernames = pickupUsername(body);
   const { changes } = payload;
 
   if (payload.action !== "edited" || !changes) {
-    return usernames;
-  }
-
-  // 編集のたびに全員へ再通知しないよう、編集で増えたメンションだけを対象にする。
-  // タイトル等の編集では changes.body が無く、本文のメンションは増えていない。
-  if (!("body" in changes)) {
     return [];
   }
 
-  // GitHub の login は大文字小文字を区別しないため、表記だけの変更は増加とみなさない
-  const previous = pickupUsername(changes.body?.from ?? "").map((username) =>
-    username.toLowerCase(),
-  );
-  return usernames.filter(
-    (username) => !previous.includes(username.toLowerCase()),
-  );
+  // タイトル等の編集では changes.body が無く、本文は編集前から変わっていない
+  return pickupUsername("body" in changes ? (changes.body?.from ?? "") : body);
 };
 
 const acceptActionTypes = {

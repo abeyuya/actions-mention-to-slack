@@ -633,6 +633,13 @@ describe("src/main", () => {
           expected: null,
         },
         {
+          title:
+            "mentions a user whose mention only matches the mapping after the edit",
+          body: "@github_user_1 hello",
+          changes: { body: { from: "@Github_User_1 hello" } },
+          expected: "<@slack_user_1>",
+        },
+        {
           title: "does not post when the body was not edited (e.g. title only)",
           body: "@github_user_1 hello",
           changes: { title: { from: "old title" } },
@@ -1129,6 +1136,68 @@ describe("src/main", () => {
       expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
       expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
         /^<@pr_owner_slack_user> <@slack_user_id_1> abeyuya approved /,
+      );
+    });
+
+    const buildPrCommentPayload = (overrides: {
+      action: string;
+      body: string;
+      changes?: Record<string, unknown>;
+    }): Partial<typeof context.payload> => ({
+      ...overrides,
+      issue: {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        pull_request: { html_url: "pr_url" } as any,
+        user: { login: "abeyuya-bot" },
+        title: "pr_title",
+        number: 7,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any,
+      comment: { id: 1, body: overrides.body, html_url: "comment_url" },
+      repository: {
+        full_name: "owner/repo-name",
+        name: "repo-name",
+        owner: { login: "owner" },
+      },
+      sender: { login: "commenter_github", type: "User" },
+    });
+
+    it("posts a single message for a PR comment that mentions someone else", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      await execMentionNotification(
+        buildPrCommentPayload({
+          action: "created",
+          body: "@github_user please check too",
+        }),
+        dummyInputs,
+        mapping,
+        slackMock,
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+        /^<@pr_owner_slack_user> <@slack_user_id_1> commenter_github commented on /,
+      );
+    });
+
+    it("mentions only the users added by an edit of a PR comment", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      await execMentionNotification(
+        buildPrCommentPayload({
+          action: "edited",
+          body: "@abeyuya-bot @github_user please check",
+          changes: { body: { from: "@abeyuya-bot please check" } },
+        }),
+        dummyInputs,
+        mapping,
+        slackMock,
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+        /^<@slack_user_id_1> commenter_github mentioned you in /,
       );
     });
 
