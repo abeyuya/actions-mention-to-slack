@@ -88,6 +88,9 @@ export const convertGithubMarkdownToSlackMrkdwn = (
 export const formatSlackMention = (slackId: string, isTeam: boolean): string =>
   isTeam ? `<!subteam^${slackId}>` : `<@${slackId}>`;
 
+const formatUserMentions = (slackIds: string[]): string =>
+  slackIds.map((id) => formatSlackMention(id, false)).join(" ");
+
 // 純正 GitHub Slack 連携の表記に揃える: `[<repo>#<number>] <title>`
 export const formatIssueRef = (
   repoShortName: string,
@@ -123,7 +126,7 @@ export const buildSlackPostMessage = (
   githubBody: string,
   senderName: string,
 ): SlackPostPayload => {
-  const mentionBlock = slackIdsForMention.map((id) => `<@${id}>`).join(" ");
+  const mentionBlock = formatUserMentions(slackIdsForMention);
   const refLink = formatIssueRefLink(
     commentLink,
     repoShortName,
@@ -152,7 +155,7 @@ export const buildSlackReviewRequestedMessage = (
 };
 
 export const buildSlackReviewSubmittedMessage = (
-  prOwnerSlackUserId: string,
+  slackIdsForMention: string[],
   url: string,
   repoShortName: string,
   prNumber: number,
@@ -161,7 +164,7 @@ export const buildSlackReviewSubmittedMessage = (
   reviewState: string | undefined,
   reviewBody: string | null | undefined,
 ): SlackPostPayload => {
-  const userMention = `<@${prOwnerSlackUserId}>`;
+  const userMention = formatUserMentions(slackIdsForMention);
   const refLink = formatIssueRefLink(url, repoShortName, prNumber, prTitle);
   const headline = (() => {
     switch (reviewState) {
@@ -177,7 +180,7 @@ export const buildSlackReviewSubmittedMessage = (
 };
 
 export const buildSlackCommentToAuthorMessage = (
-  prAuthorSlackUserId: string,
+  slackIdsForMention: string[],
   url: string,
   repoShortName: string,
   prNumber: number,
@@ -186,7 +189,7 @@ export const buildSlackCommentToAuthorMessage = (
   commentBody: string | null | undefined,
 ): SlackPostPayload => {
   const refLink = formatIssueRefLink(url, repoShortName, prNumber, prTitle);
-  const headline = `<@${prAuthorSlackUserId}> ${commenter} commented on ${refLink}`;
+  const headline = `${formatUserMentions(slackIdsForMention)} ${commenter} commented on ${refLink}`;
   return buildHeaderWithQuotedBody(headline, commentBody);
 };
 
