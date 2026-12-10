@@ -17,7 +17,7 @@ This action has two modes, controlled by the `type` input (aligned with GitHub's
 
 - **`realtime-alert`** (default) — event-driven notifications:
   - Send mention to slack if you have been mentioned in an issue or pull request
-  - Send notification to slack if you have been requested to review
+  - Send notification to slack if you have been requested to review. Reviewers requested at the same time are combined into a single message — see [Review requests for several reviewers](#review-requests-for-several-reviewers).
   - Send notification to slack if your pull request has been approved
   - Send notification to slack to the PR author when their pull request receives a comment on the Conversation tab (`issue_comment`). Review comments / inline comments (`pull_request_review_comment`) are intentionally not handled here — they are aggregated into the single `pull_request_review` (submitted) notification above to avoid an N+1 Slack post per review. Bot senders are excluded by default; opt in via `notify-bot-comment: "true"`.
 - **`scheduled-reminder`** — an alternative to GitHub's Scheduled Reminders. On a cron schedule, posts an aggregated summary of open pull requests with pending review requests. See [Scheduled reminder](#scheduled-reminder) below.
@@ -58,6 +58,9 @@ on:
 jobs:
   mention-to-slack:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Run
         uses: abeyuya/actions-mention-to-slack@v2
@@ -77,6 +80,7 @@ Wording is aligned with the official GitHub Slack integration (`@github` bot). T
 ```
 <@U_USER>     sender_user   mentioned you in <url|[repo#71233] API docs ...>
 <@U_REVIEWER> requester     requested your review on <url|[repo#156133] Fix bug>
+<@U_REVIEWER_A> <@U_REVIEWER_B> <!subteam^S_TEAM> requester requested your review on <url|[repo#156133] Fix bug>
 <@U_OWNER>    reviewer_user approved <url|[repo#154822] Refactor>
 <@U_OWNER>    reviewer_user requested changes on <url|[repo#42] Update yml>
 <@U_OWNER>    reviewer_user commented on <url|[repo#42] Update yml>
@@ -84,6 +88,14 @@ Wording is aligned with the official GitHub Slack integration (`@github` bot). T
 ```
 
 For mention / review-submitted / PR-comment notifications, the original GitHub body is appended below the headline as a grey-colored Slack attachment (markdown is converted to Slack mrkdwn).
+
+#### Review requests for several reviewers
+
+GitHub fires one `review_requested` event per reviewer, so requesting N reviewers at once starts N workflow runs. This action posts a single Slack message that mentions all of them instead of N messages.
+
+- Each run reads the pull request's events (`GET /repos/{owner}/{repo}/issues/{issue_number}/events`) and groups the review requests made by the same requester within 2 seconds of each other. Only the run of the last request in the group posts; the others finish without posting.
+- Reviewers requested separately (e.g. one more reviewer added a minute later) still get their own message.
+- Reading the events needs `pull-requests: read` on the job (`contents: read` is for fetching the configuration YAML). If the `GITHUB_TOKEN` cannot read them, the action logs a warning and falls back to one message per reviewer.
 
 ### Scheduled reminder
 

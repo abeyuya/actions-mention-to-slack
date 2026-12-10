@@ -4,6 +4,7 @@ import {
   buildSection,
   CONTINUATION_SUFFIX,
   formatIssueRefLink,
+  formatSlackMention,
   SECTION_TEXT_LIMIT,
   type SlackPostPayload,
 } from "./slack.js";
@@ -264,7 +265,7 @@ export const fetchOpenReviewRequests = async (
 
 const buildEntryHeader = (entry: ReminderEntry): string => {
   if (entry.slackId) {
-    return entry.isTeam ? `<!subteam^${entry.slackId}>` : `<@${entry.slackId}>`;
+    return formatSlackMention(entry.slackId, entry.isTeam);
   }
   return `\`${entry.githubName}\``;
 };
