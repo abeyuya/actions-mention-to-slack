@@ -124,8 +124,8 @@ export const pickReviewRequestBatch = (
 };
 
 /**
- * 同時依頼を特定できない場合は、`pending` (イベント発生時点で依頼中のレビュアー) と
- * 自分をまとめたバッチを返す。
+ * 同時依頼を特定できない場合、反映の遅れや一時的な失敗なら `pending` (イベント発生
+ * 時点で依頼中のレビュアー) と自分を、権限不足などでは自分 1 人だけを返す。
  */
 export const fetchReviewRequestBatch = async (
   octokit: ReturnType<typeof getOctokit>,
@@ -137,6 +137,15 @@ export const fetchReviewRequestBatch = async (
   pending: Reviewer[],
   requestedAt?: number,
 ): Promise<ReviewRequestBatch> => {
+  const alone = { isLeader: true, reviewers: [me] };
+  // 代表の実行が自分の依頼を特定できなくても、他の実行は代表が通知すると判断して
+  // 投稿を見送る。同時依頼の分はまとめてイベント一覧に反映されるため、一覧に頼らず
+  // payload の依頼中レビュアー全員に送る。以前から依頼中の人への重複は許容する。
+  const everyPending = {
+    isLeader: true,
+    reviewers: uniqReviewers([...pending, me]),
+  };
+
   for (let attempt = 0; ; attempt++) {
     const delay = RETRY_DELAYS_MS[attempt];
 
@@ -154,24 +163,46 @@ export const fetchReviewRequestBatch = async (
         debug(
           "The review request of this run is not in the pull request events",
         );
-        break;
+        // 自分の依頼が見えているのに依頼者が一致しないなら、反映の遅れではない。
+        // 他の実行も同じく特定できず各自が送るため、全員に広げると重複が増えるだけになる。
+        return isRequestedAround(events, me, requestedAt)
+          ? alone
+          : everyPending;
       }
     } catch (e) {
-      if (delay === undefined) {
+      // 権限不足は全実行で同じく失敗し、どの実行も投稿を見送らない。
+      const isPermanent = [401, 403, 404].includes(statusOf(e));
+      if (isPermanent || delay === undefined) {
         const reason = e instanceof Error ? e.message : String(e);
         warning(
-          `Failed to fetch review request events: ${reason}. Falling back to notifying every pending reviewer of this run. Grant \`pull-requests: read\` to the job to combine them.`,
+          isPermanent
+            ? `Failed to fetch review request events: ${reason}. Falling back to a notification per reviewer. Grant \`pull-requests: read\` to the job to combine them.`
+            : `Failed to fetch review request events: ${reason}. Falling back to notifying every pending reviewer of this pull request.`,
         );
-        break;
+        return isPermanent ? alone : everyPending;
       }
     }
 
     await sleep(delay);
   }
-
-  // 代表の実行が自分の依頼を特定できなくても、他の実行は代表が通知すると判断して
-  // 投稿を見送る。同時依頼の分はまとめてイベント一覧に反映されるため、ここでは
-  // 一覧に頼らず payload の依頼中レビュアー全員に送る。以前から依頼中の人への
-  // 重複は許容し、欠落を避ける。
-  return { isLeader: true, reviewers: uniqReviewers([...pending, me]) };
 };
+
+const statusOf = (e: unknown): number =>
+  typeof e === "object" && e !== null && "status" in e
+    ? Number(e.status)
+    : Number.NaN;
+
+const isRequestedAround = (
+  events: IssueEventLike[],
+  me: Reviewer,
+  requestedAt = Number.NaN,
+): boolean =>
+  events.some((event) => {
+    if (event.event !== "review_requested") return false;
+    const reviewer = reviewerOf(event);
+    return (
+      reviewer !== null &&
+      isSameReviewer(reviewer, me) &&
+      Math.abs(Date.parse(event.created_at ?? "") - requestedAt) <= BATCH_GAP_MS
+    );
+  });
