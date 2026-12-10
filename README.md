@@ -16,7 +16,7 @@ Use this action when Scheduled reminders are not available, for example:
 This action has two modes, controlled by the `type` input (aligned with GitHub's official Slack integration terminology):
 
 - **`realtime-alert`** (default) — event-driven notifications:
-  - Send mention to slack if you have been mentioned in an issue or pull request
+  - Send mention to slack if you have been mentioned in an issue or pull request. When a body or comment is edited, only the users newly mentioned by the edit are notified.
   - Send notification to slack if you have been requested to review. Reviewers requested at the same time are combined into a single message — see [Review requests for several reviewers](#review-requests-for-several-reviewers).
   - Send notification to slack if your pull request has been approved
   - Send notification to slack to the PR author when their pull request receives a comment on the Conversation tab (`issue_comment`). Review comments / inline comments (`pull_request_review_comment`) are intentionally not handled here — they are aggregated into the single `pull_request_review` (submitted) notification above to avoid an N+1 Slack post per review. Bot senders are excluded by default; opt in via `notify-bot-comment: "true"`.
@@ -85,6 +85,13 @@ Wording is aligned with the official GitHub Slack integration (`@github` bot). T
 <@U_OWNER>    reviewer_user requested changes on <url|[repo#42] Update yml>
 <@U_OWNER>    reviewer_user commented on <url|[repo#42] Update yml>
 <@U_AUTHOR>   commenter     commented on <url|[repo#154973] Fix flaky test>
+```
+
+When a review or a PR comment that notifies the PR author also mentions other users, they are added to the same message instead of receiving a separate `mentioned you in` message:
+
+```
+<@U_OWNER> <@U_MENTIONED> reviewer_user approved <url|[repo#154822] Refactor>
+<@U_AUTHOR> <@U_MENTIONED> commenter commented on <url|[repo#154973] Fix flaky test>
 ```
 
 For mention / review-submitted / PR-comment notifications, the original GitHub body is appended below the headline as a grey-colored Slack attachment (markdown is converted to Slack mrkdwn).

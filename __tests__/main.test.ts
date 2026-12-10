@@ -7,6 +7,7 @@ import {
   arrayDiff,
   convertToSlackUsername,
   execCommentToAuthor,
+  execMentionNotification,
   execNormalMention,
   execPostError,
   execPrReviewRequestedMention,
@@ -551,7 +552,6 @@ describe("src/main", () => {
         dummyInputs,
         dummyMapping,
         slackMock,
-        [],
       );
 
       expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
@@ -602,7 +602,6 @@ describe("src/main", () => {
           some_github_user: "some_slack_user_id",
         },
         slackMock,
-        [],
       );
 
       expect(slackMock.postToSlack).not.toHaveBeenCalled();
@@ -635,7 +634,6 @@ describe("src/main", () => {
         dummyInputs,
         dummyMapping,
         slackMock,
-        [],
       );
 
       expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
@@ -657,7 +655,6 @@ describe("src/main", () => {
         dummyInputs,
         dummyMapping,
         slackMock,
-        [],
       );
 
       expect(slackMock.postToSlack).not.toHaveBeenCalled();
@@ -678,7 +675,6 @@ describe("src/main", () => {
               "abeyuya-bot": "pr_owner_slack_user_id",
             },
             slackMock,
-            [],
           );
 
           expect(slackMock.postToSlack).not.toHaveBeenCalled();
@@ -704,36 +700,151 @@ describe("src/main", () => {
               github_user: "slack_user_id_1",
             },
             slackMock,
-            [],
           );
 
           expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
         });
       });
+    });
 
-      describe("pr-owner-user mention in body", () => {
-        it("should not call slack post. (because pr-owner-user already mention by execReviewSubmittedMention)", async () => {
-          const slackMock = {
-            postToSlack: vi.fn(),
-          };
+    describe("edited event", () => {
+      const buildEditedCommentPayload = (
+        body: string,
+        changes: Record<string, unknown> | undefined,
+      ): Partial<typeof context.payload> => ({
+        action: "edited",
+        changes,
+        issue: {
+          title: "issue_title",
+          number: 1,
+        },
+        comment: {
+          id: 1,
+          body,
+          html_url: "comment_url",
+        },
+        repository: {
+          full_name: "abeyuya/github-actions-test",
+          name: "github-actions-test",
+          owner: { login: "abeyuya" },
+        },
+        sender: {
+          login: "sender_github_username",
+          type: "User",
+        },
+      });
 
-          const overwritePayload = structuredClone(prApprovePayload);
-          overwritePayload.review.body =
-            "this is approve comment. @abeyuya-bot hello";
+      const mapping = {
+        github_user_1: "slack_user_1",
+        github_user_2: "slack_user_2",
+      };
 
-          await execNormalMention(
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            overwritePayload as any,
-            dummyInputs,
-            {
-              "abeyuya-bot": "pr_owner_slack_user_id",
-            },
-            slackMock,
-            ["pr_owner_slack_user_id"],
-          );
+      it.each([
+        {
+          title: "mentions only the users added by the edit",
+          body: "@github_user_1 @github_user_2 fixed typo",
+          changes: { body: { from: "@github_user_1 fixed tyop" } },
+          expected: "<@slack_user_2>",
+        },
+        {
+          title: "does not post when the edit adds no mention",
+          body: "@github_user_1 fixed typo",
+          changes: { body: { from: "@github_user_1 fixed tyop" } },
+          expected: null,
+        },
+        {
+          title:
+            "does not post when the edit only changes the letter case of a mention",
+          body: "@github_user_1 hello",
+          changes: { body: { from: "@Github_User_1 hello" } },
+          expected: null,
+        },
+        {
+          title: "does not post when the edit only removes a mention",
+          body: "@github_user_1 hello",
+          changes: { body: { from: "@github_user_1 @github_user_2 hello" } },
+          expected: null,
+        },
+        {
+          title: "does not post when the body was not edited (e.g. title only)",
+          body: "@github_user_1 hello",
+          changes: { title: { from: "old title" } },
+          expected: null,
+        },
+        {
+          title: "mentions everyone when the previous body was empty",
+          body: "@github_user_1 hello",
+          changes: { body: { from: null } },
+          expected: "<@slack_user_1>",
+        },
+        {
+          title: "mentions everyone when the payload does not say what changed",
+          body: "@github_user_1 hello",
+          changes: undefined,
+          expected: "<@slack_user_1>",
+        },
+      ])("$title", async ({ body, changes, expected }) => {
+        const slackMock = { postToSlack: vi.fn() };
 
+        await execNormalMention(
+          buildEditedCommentPayload(body, changes),
+          dummyInputs,
+          mapping,
+          slackMock,
+        );
+
+        if (expected === null) {
           expect(slackMock.postToSlack).not.toHaveBeenCalled();
-        });
+          return;
+        }
+
+        expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+        expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+          new RegExp(`^${expected} sender_github_username mentioned you in `),
+        );
+      });
+
+      it.each([
+        {
+          title: "mentions only the users added to a pull request body",
+          changes: { body: { from: "cc @github_user_1" } },
+          expected: "<@slack_user_2>",
+        },
+        {
+          title: "does not post when only the pull request title was edited",
+          changes: { title: { from: "old title" } },
+          expected: null,
+        },
+      ])("$title", async ({ changes, expected }) => {
+        const slackMock = { postToSlack: vi.fn() };
+        const payload: Partial<typeof context.payload> = {
+          action: "edited",
+          changes,
+          pull_request: {
+            number: 1,
+            title: "pr_title",
+            body: "cc @github_user_1 @github_user_2",
+            html_url: "pr_url",
+          },
+          repository: {
+            full_name: "abeyuya/github-actions-test",
+            name: "github-actions-test",
+            owner: { login: "abeyuya" },
+          },
+          sender: { login: "sender_github_username", type: "User" },
+        };
+
+        await execNormalMention(payload, dummyInputs, mapping, slackMock);
+
+        if (expected === null) {
+          expect(slackMock.postToSlack).not.toHaveBeenCalled();
+          return;
+        }
+
+        expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+        expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+          new RegExp(`^${expected} sender_github_username mentioned you in `),
+        );
       });
     });
 
@@ -765,7 +876,6 @@ describe("src/main", () => {
           dummyInputs,
           dummyMapping,
           slackMock,
-          [],
         );
 
         expect(slackMock.postToSlack).not.toHaveBeenCalled();
@@ -850,6 +960,29 @@ describe("src/main", () => {
 
       expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
       expect(result).toEqual("pr_owner_slack_user");
+    });
+
+    it("mentions the users in the review body in the same message, the PR author only once", async () => {
+      const slackMock = {
+        postToSlack: vi.fn(),
+      };
+
+      const overwritePayload = structuredClone(prApprovePayload);
+      overwritePayload.review.body =
+        "@abeyuya-bot LGTM. @github_user please check too. @github_user";
+
+      await execReviewSubmittedMention(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        overwritePayload as any,
+        dummyInputs,
+        { ...dummyMapping, github_user: "slack_user_id_1" },
+        slackMock,
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+        /^<@pr_owner_slack_user> <@slack_user_id_1> abeyuya approved /,
+      );
     });
 
     describe("when the reviewer is the PR author (self-review)", () => {
@@ -1155,19 +1288,151 @@ describe("src/main", () => {
       expect(result).toBeNull();
     });
 
-    describe("with execNormalMention (deduplication)", () => {
-      it("execNormalMention skips PR author when their slackId is in ignoreSlackIds", async () => {
-        const slackMock = { postToSlack: vi.fn() };
-        const payload = buildIssueCommentOnPrPayload({
-          body: "@pr_author_github please take a look",
-        });
-
-        await execNormalMention(payload, dummyInputs, dummyMapping, slackMock, [
-          "pr_author_slack",
-        ]);
-
-        expect(slackMock.postToSlack).not.toHaveBeenCalled();
+    it("mentions the users in the comment in the same message, the PR author only once", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+      const payload = buildIssueCommentOnPrPayload({
+        body: "@pr_author_github @other_github please take a look",
       });
+
+      await execCommentToAuthor(
+        payload,
+        dummyInputs,
+        { ...dummyMapping, other_github: "other_slack" },
+        slackMock,
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+        /^<@pr_author_slack> <@other_slack> commenter_github commented on /,
+      );
+    });
+  });
+
+  describe("execMentionNotification", () => {
+    const dummyInputs: AllInputs = {
+      repoToken: "",
+      configurationPath: "",
+      slackWebhookUrl: "dummy_url",
+      iconUrl: "",
+      botName: "",
+    };
+
+    const mapping = {
+      "abeyuya-bot": "pr_owner_slack_user",
+      github_user: "slack_user_id_1",
+    };
+
+    const buildReviewPayload = (overrides: {
+      body: string;
+      reviewer?: string;
+    }) => {
+      const payload = structuredClone(prApprovePayload);
+      payload.review.body = overrides.body;
+      if (overrides.reviewer) {
+        payload.sender.login = overrides.reviewer;
+      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return payload as any;
+    };
+
+    it("posts a single message for a review that mentions someone else", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      await execMentionNotification(
+        buildReviewPayload({ body: "LGTM. @github_user please check too" }),
+        dummyInputs,
+        mapping,
+        slackMock,
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+        /^<@pr_owner_slack_user> <@slack_user_id_1> abeyuya approved /,
+      );
+    });
+
+    const buildPrCommentPayload = ({
+      body,
+      ...rest
+    }: {
+      action: string;
+      body: string;
+      changes?: Record<string, unknown>;
+    }): Partial<typeof context.payload> => ({
+      ...rest,
+      issue: {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        pull_request: { html_url: "pr_url" } as any,
+        user: { login: "abeyuya-bot" },
+        title: "pr_title",
+        number: 7,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any,
+      comment: { id: 1, body, html_url: "comment_url" },
+      repository: {
+        full_name: "owner/repo-name",
+        name: "repo-name",
+        owner: { login: "owner" },
+      },
+      sender: { login: "commenter_github", type: "User" },
+    });
+
+    it("posts a single message for a PR comment that mentions someone else", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      await execMentionNotification(
+        buildPrCommentPayload({
+          action: "created",
+          body: "@github_user please check too",
+        }),
+        dummyInputs,
+        mapping,
+        slackMock,
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+        /^<@pr_owner_slack_user> <@slack_user_id_1> commenter_github commented on /,
+      );
+    });
+
+    it("mentions only the users added by an edit of a PR comment", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      await execMentionNotification(
+        buildPrCommentPayload({
+          action: "edited",
+          body: "@abeyuya-bot @github_user please check",
+          changes: { body: { from: "@abeyuya-bot please check" } },
+        }),
+        dummyInputs,
+        mapping,
+        slackMock,
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+        /^<@slack_user_id_1> commenter_github mentioned you in /,
+      );
+    });
+
+    it("falls back to the mention message when the author is not notified", async () => {
+      const slackMock = { postToSlack: vi.fn() };
+
+      await execMentionNotification(
+        buildReviewPayload({
+          body: "@github_user please check",
+          reviewer: "abeyuya-bot",
+        }),
+        dummyInputs,
+        mapping,
+        slackMock,
+      );
+
+      expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+      expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+        /^<@slack_user_id_1> abeyuya-bot mentioned you in /,
+      );
     });
   });
 
