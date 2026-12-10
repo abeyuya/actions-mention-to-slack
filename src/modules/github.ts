@@ -1,6 +1,6 @@
 import type { context } from "@actions/github";
 
-const uniq = <T>(arr: T[]): T[] => [...new Set(arr)];
+export const uniq = <T>(arr: T[]): T[] => [...new Set(arr)];
 
 export const pickupUsername = (text: string): string[] => {
   const pattern = /\B@[a-z0-9_-]+/gi;
@@ -11,6 +11,27 @@ export const pickupUsername = (text: string): string[] => {
   }
 
   return uniq(hits).map((username) => username.replace("@", ""));
+};
+
+export const pickupNewlyMentionedUsernames = (
+  payload: Partial<typeof context.payload>,
+  body: string,
+): string[] => {
+  const usernames = pickupUsername(body);
+  const { changes } = payload;
+
+  if (payload.action !== "edited" || !changes) {
+    return usernames;
+  }
+
+  // 編集のたびに全員へ再通知しないよう、編集で増えたメンションだけを対象にする。
+  // タイトル等の編集では changes.body が無く、本文のメンションは増えていない。
+  if (!("body" in changes)) {
+    return [];
+  }
+
+  const previous = pickupUsername(changes.body?.from ?? "");
+  return usernames.filter((username) => !previous.includes(username));
 };
 
 const acceptActionTypes = {

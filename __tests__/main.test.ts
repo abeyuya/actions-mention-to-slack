@@ -618,86 +618,55 @@ describe("src/main", () => {
         github_user_2: "slack_user_2",
       };
 
-      it("mentions only the users added by the edit", async () => {
+      it.each([
+        {
+          title: "mentions only the users added by the edit",
+          body: "@github_user_1 @github_user_2 fixed typo",
+          changes: { body: { from: "@github_user_1 fixed tyop" } },
+          expected: "<@slack_user_2>",
+        },
+        {
+          title: "does not post when the edit adds no mention",
+          body: "@github_user_1 fixed typo",
+          changes: { body: { from: "@github_user_1 fixed tyop" } },
+          expected: null,
+        },
+        {
+          title: "does not post when the body was not edited (e.g. title only)",
+          body: "@github_user_1 hello",
+          changes: { title: { from: "old title" } },
+          expected: null,
+        },
+        {
+          title: "mentions everyone when the previous body was empty",
+          body: "@github_user_1 hello",
+          changes: { body: { from: null } },
+          expected: "<@slack_user_1>",
+        },
+        {
+          title: "mentions everyone when the payload does not say what changed",
+          body: "@github_user_1 hello",
+          changes: undefined,
+          expected: "<@slack_user_1>",
+        },
+      ])("$title", async ({ body, changes, expected }) => {
         const slackMock = { postToSlack: vi.fn() };
 
         await execNormalMention(
-          buildEditedCommentPayload(
-            "@github_user_1 @github_user_2 fixed typo",
-            {
-              body: { from: "@github_user_1 fixed tyop" },
-            },
-          ),
+          buildEditedCommentPayload(body, changes),
           dummyInputs,
           mapping,
           slackMock,
         );
+
+        if (expected === null) {
+          expect(slackMock.postToSlack).not.toHaveBeenCalled();
+          return;
+        }
 
         expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
         expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
-          /^<@slack_user_2> sender_github_username mentioned you in /,
-        );
-      });
-
-      it("does not post when the edit adds no mention", async () => {
-        const slackMock = { postToSlack: vi.fn() };
-
-        await execNormalMention(
-          buildEditedCommentPayload("@github_user_1 fixed typo", {
-            body: { from: "@github_user_1 fixed tyop" },
-          }),
-          dummyInputs,
-          mapping,
-          slackMock,
-        );
-
-        expect(slackMock.postToSlack).not.toHaveBeenCalled();
-      });
-
-      it("does not post when the body was not edited (e.g. title only)", async () => {
-        const slackMock = { postToSlack: vi.fn() };
-
-        await execNormalMention(
-          buildEditedCommentPayload("@github_user_1 hello", {
-            title: { from: "old title" },
-          }),
-          dummyInputs,
-          mapping,
-          slackMock,
-        );
-
-        expect(slackMock.postToSlack).not.toHaveBeenCalled();
-      });
-
-      it("mentions everyone when the previous body was empty", async () => {
-        const slackMock = { postToSlack: vi.fn() };
-
-        await execNormalMention(
-          buildEditedCommentPayload("@github_user_1 hello", {
-            body: { from: null },
-          }),
-          dummyInputs,
-          mapping,
-          slackMock,
-        );
-
-        expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
-          /^<@slack_user_1> /,
-        );
-      });
-
-      it("mentions everyone when the payload does not say what changed", async () => {
-        const slackMock = { postToSlack: vi.fn() };
-
-        await execNormalMention(
-          buildEditedCommentPayload("@github_user_1 hello", undefined),
-          dummyInputs,
-          mapping,
-          slackMock,
-        );
-
-        expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
-          /^<@slack_user_1> /,
+          new RegExp(`^${expected} sender_github_username mentioned you in `),
         );
       });
     });

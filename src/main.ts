@@ -5,7 +5,8 @@ import {
   isSupportedEvent,
   needToSendReviewSubmittedMention,
   pickupInfoFromGithubPayload,
-  pickupUsername,
+  pickupNewlyMentionedUsernames,
+  uniq,
 } from "./modules/github.js";
 import {
   isUrl,
@@ -83,57 +84,29 @@ export const convertToSlackUsername = (
   return slackIds;
 };
 
-const pickupNewlyMentionedUsernames = (
+const pickupMentionedSlackIds = (
   payload: typeof context.payload,
-  body: string,
-): string[] => {
-  const usernames = pickupUsername(body);
-  const { changes } = payload;
-
-  if (payload.action !== "edited" || !changes) {
-    return usernames;
-  }
-
-  // 編集のたびに全員へ再通知しないよう、編集で増えたメンションだけを対象にする。
-  // タイトル等の編集では changes.body が無く、本文のメンションは増えていない。
-  if (!("body" in changes)) {
-    return [];
-  }
-
-  return arrayDiff(usernames, pickupUsername(changes.body?.from ?? ""));
-};
-
-export const pickupMentionedSlackIds = (
-  payload: typeof context.payload,
+  body: string | null,
   mapping: MappingFile,
-): string[] => {
-  if (!isSupportedEvent(payload)) {
-    return [];
-  }
-
-  const { body } = pickupInfoFromGithubPayload(payload);
-  if (body === null) {
-    return [];
-  }
-
-  return [
-    ...new Set(
-      convertToSlackUsername(
-        pickupNewlyMentionedUsernames(payload, body),
-        mapping,
-      ),
+): string[] =>
+  uniq(
+    convertToSlackUsername(
+      pickupNewlyMentionedUsernames(payload, body ?? ""),
+      mapping,
     ),
-  ];
-};
+  );
 
 // 作者宛ての通知に本文中のメンションも載せ、1 つのイベントで 2 通にならないようにする
 const withMentionedSlackIds = (
   authorSlackId: string,
   payload: typeof context.payload,
+  body: string | null,
   mapping: MappingFile,
 ): string[] => [
   authorSlackId,
-  ...arrayDiff(pickupMentionedSlackIds(payload, mapping), [authorSlackId]),
+  ...arrayDiff(pickupMentionedSlackIds(payload, body, mapping), [
+    authorSlackId,
+  ]),
 ];
 
 export const execPrReviewRequestedMention = async (
@@ -171,14 +144,12 @@ export const execPrReviewRequestedMention = async (
     return;
   }
 
-  const slackMentions = [
-    ...new Set(
-      batch.reviewers.flatMap((reviewer) => {
-        const slackId = mapping[reviewer.name];
-        return slackId ? [formatSlackMention(slackId, reviewer.isTeam)] : [];
-      }),
-    ),
-  ];
+  const slackMentions = uniq(
+    batch.reviewers.flatMap((reviewer) => {
+      const slackId = mapping[reviewer.name];
+      return slackId ? [formatSlackMention(slackId, reviewer.isTeam)] : [];
+    }),
+  );
 
   if (slackMentions.length === 0) {
     debug(
@@ -209,14 +180,24 @@ export const execNormalMention = async (
   mapping: MappingFile,
   slackClient: Pick<typeof SlackRepositoryImpl, "postToSlack">,
 ): Promise<void> => {
-  const slackIds = pickupMentionedSlackIds(payload, mapping);
+  if (!isSupportedEvent(payload)) {
+    debug("finish execNormalMention because event is not supported");
+    return;
+  }
+
+  const info = pickupInfoFromGithubPayload(payload);
+
+  if (info.body === null) {
+    debug("finish execNormalMention because info.body === null");
+    return;
+  }
+
+  const slackIds = pickupMentionedSlackIds(payload, info.body, mapping);
 
   if (slackIds.length === 0) {
     debug("finish execNormalMention because slackIds.length === 0");
     return;
   }
-
-  const info = pickupInfoFromGithubPayload(payload);
 
   const slackPayload = buildSlackPostMessage(
     slackIds,
@@ -224,7 +205,7 @@ export const execNormalMention = async (
     info.number,
     info.title,
     info.url,
-    info.body ?? "",
+    info.body,
     info.senderName,
   );
 
@@ -279,7 +260,7 @@ export const execReviewSubmittedMention = async (
   }
 
   const slackPayload = buildSlackReviewSubmittedMessage(
-    withMentionedSlackIds(prOwnerSlackUserId, payload, mapping),
+    withMentionedSlackIds(prOwnerSlackUserId, payload, info.body, mapping),
     info.url,
     info.repoShortName,
     info.number,
@@ -366,7 +347,7 @@ export const execCommentToAuthor = async (
   const prAuthorSlackUserId = slackIds[0];
 
   const slackPayload = buildSlackCommentToAuthorMessage(
-    withMentionedSlackIds(prAuthorSlackUserId, payload, mapping),
+    withMentionedSlackIds(prAuthorSlackUserId, payload, info.body, mapping),
     info.url,
     info.repoShortName,
     info.number,
@@ -567,8 +548,6 @@ export const main = async (): Promise<void> => {
           mapping,
           SlackRepositoryImpl,
         );
-
-    debug(JSON.stringify({ sentToAuthor }, null, 2));
 
     if (sentToAuthor) {
       debug(
