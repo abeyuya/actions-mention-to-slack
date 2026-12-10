@@ -94,6 +94,7 @@ For mention / review-submitted / PR-comment notifications, the original GitHub b
 GitHub fires one `review_requested` event per reviewer, so requesting N reviewers at once starts N workflow runs. This action posts a single Slack message that mentions all of them instead of N messages.
 
 - Each run reads the pull request's events (`GET /repos/{owner}/{repo}/issues/{issue_number}/events`) and groups the review requests made by the same requester within 2 seconds of each other. Only the run of the last request in the group posts; the others finish without posting.
+- Do not cancel these runs with `concurrency` + `cancel-in-progress: true` keyed by the pull request: if the posting run is cancelled, nobody in the group is notified.
 - Reviewers requested separately (e.g. one more reviewer added a minute later) still get their own message.
 - Reading the events needs `pull-requests: read` on the job (`contents: read` is for fetching the configuration YAML). If the `GITHUB_TOKEN` cannot read them, the action logs a warning and falls back to one message per reviewer.
 

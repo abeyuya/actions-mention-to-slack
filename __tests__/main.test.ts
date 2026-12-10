@@ -132,10 +132,12 @@ describe("src/main", () => {
       },
     });
 
+    let nextEventId = 1;
     const requestEvent = (
       requested: Record<string, unknown>,
       createdAt = "2026-05-17T12:00:00Z",
     ) => ({
+      id: nextEventId++,
       event: "review_requested",
       created_at: createdAt,
       actor: { login: "sender_github_username" },

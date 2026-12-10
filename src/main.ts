@@ -19,7 +19,7 @@ import {
 } from "./modules/reviewReminder.js";
 import {
   fetchReviewRequestBatch,
-  type Reviewer,
+  reviewerOf,
 } from "./modules/reviewRequest.js";
 import {
   buildSlackCommentToAuthorMessage,
@@ -90,21 +90,17 @@ export const execPrReviewRequestedMention = async (
   slackClient: Pick<typeof SlackRepositoryImpl, "postToSlack">,
   octokit: ReturnType<typeof getOctokit>,
 ): Promise<void> => {
-  const requestedGithubUsername = payload.requested_reviewer?.login;
-  const requestedGithubTeam = payload.requested_team?.name;
+  const { requested_reviewer, requested_team } = payload;
+  const me = reviewerOf({ requested_reviewer, requested_team });
 
-  if (!requestedGithubUsername && !requestedGithubTeam) {
+  if (!me) {
     throw new Error("Can not find review requested user or team.");
   }
-
-  const me: Reviewer = requestedGithubUsername
-    ? { name: requestedGithubUsername, isTeam: false }
-    : { name: requestedGithubTeam, isTeam: true };
 
   const info = pickupInfoFromGithubPayload(payload);
 
   // GitHub はレビュアー 1 人ごとに review_requested を発火するため、同時に依頼された
-  // 分を 1 通にまとめる。取得に失敗しても通知は落とさず、従来どおり 1 人分を送る。
+  // 分を 1 通にまとめ、代表の実行だけが通知する。
   const batch = await fetchReviewRequestBatch(
     octokit,
     payload.repository?.owner?.login ?? "",
@@ -112,22 +108,16 @@ export const execPrReviewRequestedMention = async (
     info.number,
     info.senderName,
     me,
-  ).catch((e: unknown) => {
-    const reason = e instanceof Error ? e.message : String(e);
-    warning(
-      `Failed to fetch review request events: ${reason}. Falling back to a notification per reviewer. Grant \`pull-requests: read\` to the job to combine them.`,
-    );
-    return null;
-  });
+  );
 
-  if (batch && !batch.isLeader) {
+  if (!batch.isLeader) {
     debug(
       "finish execPrReviewRequestedMention because another run notifies this batch",
     );
     return;
   }
 
-  const slackMentions = (batch?.reviewers ?? [me]).flatMap((reviewer) => {
+  const slackMentions = batch.reviewers.flatMap((reviewer) => {
     const slackId = mapping[reviewer.name];
     return slackId ? [formatSlackMention(slackId, reviewer.isTeam)] : [];
   });

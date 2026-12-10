@@ -9,11 +9,14 @@ const team = (name: string): Reviewer => ({ name, isTeam: true });
 const at = (seconds: number): string =>
   new Date(Date.UTC(2026, 4, 17, 12, 0, seconds)).toISOString();
 
+let nextEventId = 1;
+
 const requested = (
   reviewer: Reviewer,
   seconds: number,
   requester = "requester",
 ) => ({
+  id: nextEventId++,
   event: "review_requested",
   created_at: at(seconds),
   actor: { login: requester },
@@ -41,6 +44,21 @@ describe("pickReviewRequestBatch", () => {
     expect(pickReviewRequestBatch(events, "requester", user("bob"))).toEqual({
       isLeader: true,
       reviewers,
+    });
+  });
+
+  it("elects the same leader regardless of the order the events are returned in", () => {
+    const events = [
+      requested(user("alice"), 0),
+      requested(user("bob"), 0),
+    ].reverse();
+
+    expect(
+      pickReviewRequestBatch(events, "requester", user("alice"))?.isLeader,
+    ).toBe(false);
+    expect(pickReviewRequestBatch(events, "requester", user("bob"))).toEqual({
+      isLeader: true,
+      reviewers: [user("alice"), user("bob")],
     });
   });
 

@@ -1,3 +1,4 @@
+import { warning } from "@actions/core";
 import type { getOctokit } from "@actions/github";
 
 export type Reviewer = {
@@ -5,30 +6,34 @@ export type Reviewer = {
   isTeam: boolean;
 };
 
-export type ReviewRequestBatch = {
+type ReviewRequestBatch = {
   isLeader: boolean;
   reviewers: Reviewer[];
 };
 
-type IssueEventLike = {
+type ReviewRequestTarget = {
+  requested_reviewer?: { login?: string | null } | null;
+  requested_team?: { name?: string | null } | null;
+};
+
+type IssueEventLike = ReviewRequestTarget & {
+  id?: number | null;
   event?: string | null;
   created_at?: string | null;
   actor?: { login?: string | null } | null;
   review_requester?: { login?: string | null } | null;
-  requested_reviewer?: { login?: string | null } | null;
-  requested_team?: { name?: string | null } | null;
 };
 
 // 複数人への同時依頼は同一リクエストで記録されるためほぼ同時刻になる。
 // 秒境界をまたぐケースと、API で 1 人ずつ連続依頼するツールを拾うための許容幅。
 const BATCH_GAP_MS = 2000;
 
-const reviewerOf = (event: IssueEventLike): Reviewer | null => {
-  if (event.requested_reviewer?.login) {
-    return { name: event.requested_reviewer.login, isTeam: false };
+export const reviewerOf = (target: ReviewRequestTarget): Reviewer | null => {
+  if (target.requested_reviewer?.login) {
+    return { name: target.requested_reviewer.login, isTeam: false };
   }
-  if (event.requested_team?.name) {
-    return { name: event.requested_team.name, isTeam: true };
+  if (target.requested_team?.name) {
+    return { name: target.requested_team.name, isTeam: true };
   }
   return null;
 };
@@ -37,14 +42,18 @@ const isSameReviewer = (a: Reviewer, b: Reviewer): boolean =>
   a.name === b.name && a.isTeam === b.isTeam;
 
 /**
- * `events` は作成順 (昇順) で渡すこと。自分の依頼が見つからない場合は null。
+ * 自分の依頼が見つからない場合は null。
  */
 export const pickReviewRequestBatch = (
   events: IssueEventLike[],
   requester: string,
   me: Reviewer,
 ): ReviewRequestBatch | null => {
-  const requests = events.flatMap((event) => {
+  // 同時依頼は created_at が同値になる。代表の判定が実行ごとに食い違うと通知が
+  // 欠落するため、レスポンスの並びに頼らず id で順序を確定させる。
+  const ordered = [...events].sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+
+  const requests = ordered.flatMap((event) => {
     if (event.event !== "review_requested") return [];
     const actor = event.review_requester?.login ?? event.actor?.login;
     if (actor !== requester) return [];
@@ -54,22 +63,18 @@ export const pickReviewRequestBatch = (
     return [{ reviewer, at }];
   });
 
-  let myIndex = -1;
-  for (let i = requests.length - 1; i >= 0; i--) {
-    if (isSameReviewer(requests[i].reviewer, me)) {
-      myIndex = i;
-      break;
-    }
-  }
+  const myIndex = requests
+    .map(({ reviewer }) => isSameReviewer(reviewer, me))
+    .lastIndexOf(true);
   if (myIndex === -1) return null;
 
-  const isChained = (earlier: number, later: number): boolean =>
-    requests[later].at - requests[earlier].at <= BATCH_GAP_MS;
+  const isChainedToNext = (i: number): boolean =>
+    requests[i + 1].at - requests[i].at <= BATCH_GAP_MS;
 
   let start = myIndex;
-  while (start > 0 && isChained(start - 1, start)) start--;
+  while (start > 0 && isChainedToNext(start - 1)) start--;
   let end = myIndex;
-  while (end < requests.length - 1 && isChained(end, end + 1)) end++;
+  while (end < requests.length - 1 && isChainedToNext(end)) end++;
 
   const reviewers: Reviewer[] = [];
   for (const { reviewer } of requests.slice(start, end + 1)) {
@@ -86,6 +91,9 @@ export const pickReviewRequestBatch = (
   };
 };
 
+/**
+ * 同時依頼を特定できない場合は通知を落とさないよう、自分 1 人だけのバッチを返す。
+ */
 export const fetchReviewRequestBatch = async (
   octokit: ReturnType<typeof getOctokit>,
   owner: string,
@@ -93,13 +101,23 @@ export const fetchReviewRequestBatch = async (
   prNumber: number,
   requester: string,
   me: Reviewer,
-): Promise<ReviewRequestBatch | null> => {
-  const events = await octokit.paginate(octokit.rest.issues.listEvents, {
-    owner,
-    repo,
-    issue_number: prNumber,
-    per_page: 100,
-  });
+): Promise<ReviewRequestBatch> => {
+  const alone: ReviewRequestBatch = { isLeader: true, reviewers: [me] };
 
-  return pickReviewRequestBatch(events as IssueEventLike[], requester, me);
+  try {
+    const events = await octokit.paginate(octokit.rest.issues.listEvents, {
+      owner,
+      repo,
+      issue_number: prNumber,
+      per_page: 100,
+    });
+
+    return pickReviewRequestBatch(events, requester, me) ?? alone;
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    warning(
+      `Failed to fetch review request events: ${reason}. Falling back to a notification per reviewer. Grant \`pull-requests: read\` to the job to combine them.`,
+    );
+    return alone;
+  }
 };

@@ -85,10 +85,10 @@ export const convertGithubMarkdownToSlackMrkdwn = (
   body: string | null | undefined,
 ): string => (body ? slackifyMarkdown(body).trimEnd() : "");
 
-// 純正 GitHub Slack 連携の表記に揃える: `[<repo>#<number>] <title>`
 export const formatSlackMention = (slackId: string, isTeam: boolean): string =>
   isTeam ? `<!subteam^${slackId}>` : `<@${slackId}>`;
 
+// 純正 GitHub Slack 連携の表記に揃える: `[<repo>#<number>] <title>`
 export const formatIssueRef = (
   repoShortName: string,
   number: number,
