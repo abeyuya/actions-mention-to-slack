@@ -593,7 +593,7 @@ describe("src/main", () => {
         );
       });
 
-      it("notifies only its reviewer when the request was made by someone else and the request time is unknown", async () => {
+      it("notifies every pending reviewer when the request time is unknown, as an older request can not be told apart", async () => {
         const slackMock = {
           postToSlack: vi.fn(),
         };
@@ -611,16 +611,44 @@ describe("src/main", () => {
           slackMock,
           buildOctokit([
             {
-              ...requestEvent({
-                requested_reviewer: { login: "github_user_2" },
-              }),
+              ...requestEvent(
+                { requested_reviewer: { login: "github_user_2" } },
+                "2026-04-17T12:00:00Z",
+              ),
               actor: { login: "someone_else" },
             },
           ]),
         );
 
         expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
-          `<@slack_user_2> ${expectedHeadlineTail}`,
+          `<@slack_user_1> <@slack_user_2> <!subteam^slack_usergroup_1> ${expectedHeadlineTail}`,
+        );
+      });
+
+      it.each([
+        ["retry-after", { "retry-after": "60" }],
+        ["x-ratelimit-remaining", { "x-ratelimit-remaining": "0" }],
+      ])("treats a 403 with the %s header as a temporary failure", async (_, headers) => {
+        const slackMock = {
+          postToSlack: vi.fn(),
+        };
+        const octokit = buildOctokit(
+          Object.assign(new Error("Forbidden"), {
+            status: 403,
+            response: { headers },
+          }),
+        );
+
+        await exec(
+          pendingPayload({ requested_reviewer: { login: "github_user_2" } }),
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          octokit,
+        );
+
+        expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+          `<@slack_user_1> <@slack_user_2> <!subteam^slack_usergroup_1> ${expectedHeadlineTail}`,
         );
       });
 

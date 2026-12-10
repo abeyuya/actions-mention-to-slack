@@ -104,7 +104,7 @@ GitHub fires one `review_requested` event per reviewer, so requesting N reviewer
 - Let every `review_requested` run reach this action. If the posting run is cancelled or skipped — e.g. `concurrency` + `cancel-in-progress: true` keyed by the pull request, or a job-level `if:` that filters on `github.event.requested_reviewer` — nobody in the group is notified.
 - Reviewers requested separately (e.g. one more reviewer added a minute later) still get their own message.
 - Reading the events needs `pull-requests: read` on the job (`contents: read` is for fetching the configuration YAML). If the `GITHUB_TOKEN` cannot read them (401 / 403 / 404), the action logs a warning and falls back to one message per reviewer.
-- The read is retried twice. If it keeps failing for another reason (rate limit, 5xx), or the run's own request is still missing from the events, the run posts one message that mentions every reviewer still requested on the pull request. Reviewers requested earlier may be mentioned again, so that no one in the group is dropped.
+- The read is retried twice. If it keeps failing for another reason (rate limit, 5xx), or the run's own request is still missing from the events, the run posts one message that mentions every reviewer still requested on the pull request. Reviewers requested earlier may be mentioned again, so that no one in the group is dropped. If every run of the group keeps failing, each of them posts such a message.
 
 ### Scheduled reminder
 

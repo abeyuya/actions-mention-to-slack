@@ -222,9 +222,7 @@ const isRequestedAround = (
     return (
       reviewer !== null &&
       isSameReviewer(reviewer, me) &&
-      // 起動元の時刻が分からなければ、時刻で絞らずに判断する
-      (Number.isNaN(requestedAt) ||
-        Math.abs(Date.parse(event.created_at ?? "") - requestedAt) <=
-          BATCH_GAP_MS)
+      // 起動元の時刻が分からないと過去の依頼と区別できず、欠落に倒れうるため一致させない
+      Math.abs(Date.parse(event.created_at ?? "") - requestedAt) <= BATCH_GAP_MS
     );
   });
