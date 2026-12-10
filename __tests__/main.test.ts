@@ -683,6 +683,49 @@ describe("src/main", () => {
           new RegExp(`^${expected} sender_github_username mentioned you in `),
         );
       });
+
+      it.each([
+        {
+          title: "mentions only the users added to a pull request body",
+          changes: { body: { from: "cc @github_user_1" } },
+          expected: "<@slack_user_2>",
+        },
+        {
+          title: "does not post when only the pull request title was edited",
+          changes: { title: { from: "old title" } },
+          expected: null,
+        },
+      ])("$title", async ({ changes, expected }) => {
+        const slackMock = { postToSlack: vi.fn() };
+        const payload: Partial<typeof context.payload> = {
+          action: "edited",
+          changes,
+          pull_request: {
+            number: 1,
+            title: "pr_title",
+            body: "cc @github_user_1 @github_user_2",
+            html_url: "pr_url",
+          },
+          repository: {
+            full_name: "abeyuya/github-actions-test",
+            name: "github-actions-test",
+            owner: { login: "abeyuya" },
+          },
+          sender: { login: "sender_github_username", type: "User" },
+        };
+
+        await execNormalMention(payload, dummyInputs, mapping, slackMock);
+
+        if (expected === null) {
+          expect(slackMock.postToSlack).not.toHaveBeenCalled();
+          return;
+        }
+
+        expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+        expect(slackMock.postToSlack.mock.calls[0][1]).toMatch(
+          new RegExp(`^${expected} sender_github_username mentioned you in `),
+        );
+      });
     });
 
     describe("unsupported event", () => {
