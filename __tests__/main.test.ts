@@ -640,6 +640,12 @@ describe("src/main", () => {
           expected: "<@slack_user_1>",
         },
         {
+          title: "does not post when the edit only removes a mention",
+          body: "@github_user_1 hello",
+          changes: { body: { from: "@github_user_1 @github_user_2 hello" } },
+          expected: null,
+        },
+        {
           title: "does not post when the body was not edited (e.g. title only)",
           body: "@github_user_1 hello",
           changes: { title: { from: "old title" } },
@@ -1139,12 +1145,15 @@ describe("src/main", () => {
       );
     });
 
-    const buildPrCommentPayload = (overrides: {
+    const buildPrCommentPayload = ({
+      body,
+      ...rest
+    }: {
       action: string;
       body: string;
       changes?: Record<string, unknown>;
     }): Partial<typeof context.payload> => ({
-      ...overrides,
+      ...rest,
       issue: {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         pull_request: { html_url: "pr_url" } as any,
@@ -1153,7 +1162,7 @@ describe("src/main", () => {
         number: 7,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any,
-      comment: { id: 1, body: overrides.body, html_url: "comment_url" },
+      comment: { id: 1, body, html_url: "comment_url" },
       repository: {
         full_name: "owner/repo-name",
         name: "repo-name",

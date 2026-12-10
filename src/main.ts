@@ -5,8 +5,7 @@ import {
   isSupportedEvent,
   needToSendReviewSubmittedMention,
   pickupInfoFromGithubPayload,
-  pickupPreviouslyMentionedUsernames,
-  pickupUsername,
+  pickupNewlyMentionedUsernames,
   uniq,
 } from "./modules/github.js";
 import {
@@ -89,17 +88,13 @@ const pickupMentionedSlackIds = (
   payload: typeof context.payload,
   body: string | null,
   mapping: MappingFile,
-): string[] => {
-  const toSlackIds = (githubUsernames: string[]) =>
-    uniq(convertToSlackUsername(githubUsernames, mapping));
-
-  // mapping のキーは大文字小文字を区別するため、表記を直した編集で初めて通知先が決まることがある。
-  // GitHub の表記ではなく通知先の Slack ID で比べ、その場合も通知する。
-  return arrayDiff(
-    toSlackIds(pickupUsername(body ?? "")),
-    toSlackIds(pickupPreviouslyMentionedUsernames(payload, body ?? "")),
+): string[] =>
+  uniq(
+    convertToSlackUsername(
+      pickupNewlyMentionedUsernames(payload, body ?? ""),
+      mapping,
+    ),
   );
-};
 
 // 作者宛ての通知に本文中のメンションも載せ、1 つのイベントで 2 通にならないようにする
 const withMentionedSlackIds = (

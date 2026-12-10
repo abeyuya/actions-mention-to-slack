@@ -13,19 +13,27 @@ export const pickupUsername = (text: string): string[] => {
   return uniq(hits).map((username) => username.replace("@", ""));
 };
 
-// 編集前の本文でメンション済みだったユーザー。編集のたびに全員へ再通知しないために使う
-export const pickupPreviouslyMentionedUsernames = (
+export const pickupNewlyMentionedUsernames = (
   payload: Partial<typeof context.payload>,
   body: string,
 ): string[] => {
+  const usernames = pickupUsername(body);
   const { changes } = payload;
 
   if (payload.action !== "edited" || !changes) {
+    return usernames;
+  }
+
+  // 編集のたびに全員へ再通知しないよう、編集で増えたメンションだけを対象にする。
+  // タイトル等の編集では changes.body が無く、本文のメンションは増えていない。
+  if (!("body" in changes)) {
     return [];
   }
 
-  // タイトル等の編集では changes.body が無く、本文は編集前から変わっていない
-  return pickupUsername("body" in changes ? (changes.body?.from ?? "") : body);
+  // mapping のキーは大文字小文字を区別する。表記を直して初めて通知先が決まる場合があるため、
+  // 表記だけの変更も増えたメンションとして扱う。
+  const previous = pickupUsername(changes.body?.from ?? "");
+  return usernames.filter((username) => !previous.includes(username));
 };
 
 const acceptActionTypes = {
