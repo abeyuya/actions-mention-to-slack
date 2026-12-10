@@ -567,6 +567,30 @@ describe("src/main", () => {
         );
       });
 
+      it("treats a secondary rate limit as a temporary failure", async () => {
+        const slackMock = {
+          postToSlack: vi.fn(),
+        };
+        const octokit = buildOctokit(
+          Object.assign(new Error("You have exceeded a secondary rate limit"), {
+            status: 403,
+          }),
+        );
+
+        await exec(
+          pendingPayload({ requested_reviewer: { login: "github_user_2" } }),
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          octokit,
+        );
+
+        expect(octokit.paginate).toHaveBeenCalledTimes(3);
+        expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+          `<@slack_user_1> <@slack_user_2> <!subteam^slack_usergroup_1> ${expectedHeadlineTail}`,
+        );
+      });
+
       it("notifies only its reviewer when its request is visible but made by someone else", async () => {
         const slackMock = {
           postToSlack: vi.fn(),

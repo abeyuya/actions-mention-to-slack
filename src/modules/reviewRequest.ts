@@ -171,7 +171,7 @@ export const fetchReviewRequestBatch = async (
       }
     } catch (e) {
       // 権限不足は全実行で同じく失敗し、どの実行も投稿を見送らない。
-      const isPermanent = [401, 403, 404].includes(statusOf(e));
+      const isPermanent = isPermissionError(e);
       if (isPermanent || delay === undefined) {
         const reason = e instanceof Error ? e.message : String(e);
         warning(
@@ -187,10 +187,24 @@ export const fetchReviewRequestBatch = async (
   }
 };
 
-const statusOf = (e: unknown): number =>
-  typeof e === "object" && e !== null && "status" in e
-    ? Number(e.status)
-    : Number.NaN;
+// secondary rate limit も 403 で返る。代表の実行だけで起こり得るため権限不足と区別する。
+const isPermissionError = (e: unknown): boolean => {
+  if (typeof e !== "object" || e === null || !("status" in e)) return false;
+  if (![401, 403, 404].includes(Number(e.status))) return false;
+  const message = e instanceof Error ? e.message : "";
+  const headers =
+    "response" in e &&
+    typeof e.response === "object" &&
+    e.response !== null &&
+    "headers" in e.response
+      ? (e.response.headers as Record<string, string | undefined>)
+      : {};
+  return !(
+    /rate limit/i.test(message) ||
+    headers["retry-after"] !== undefined ||
+    headers["x-ratelimit-remaining"] === "0"
+  );
+};
 
 const isRequestedAround = (
   events: IssueEventLike[],
