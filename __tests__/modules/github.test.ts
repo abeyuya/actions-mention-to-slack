@@ -48,13 +48,14 @@ describe("modules/github", () => {
         expected: [],
       },
       {
-        title: "treats a mention whose letter case changed as a new mention",
+        title:
+          "does not treat a mention whose letter case changed as a new mention",
         payload: {
           action: "edited",
           changes: { body: { from: "@alice" } },
         },
-        body: "@Alice",
-        expected: ["Alice"],
+        body: "@Alice @Bob",
+        expected: ["Bob"],
       },
       {
         title: "returns nothing when the body was not edited",

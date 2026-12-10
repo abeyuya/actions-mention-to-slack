@@ -36446,10 +36446,10 @@ const pickupNewlyMentionedUsernames = (payload, body) => {
     if (!("body" in changes)) {
         return [];
     }
-    // mapping のキーは大文字小文字を区別する。表記を直して初めて通知先が決まる場合があるため、
-    // 表記だけの変更も増えたメンションとして扱う。
-    const previous = pickupUsername((_b = (_a = changes.body) === null || _a === void 0 ? void 0 : _a.from) !== null && _b !== void 0 ? _b : "");
-    return usernames.filter((username) => !previous.includes(username));
+    // GitHub の login も mapping の照合も大文字小文字を区別しないので、表記だけの変更は
+    // 同じ相手へのメンションとして扱い、再通知しない。
+    const previous = pickupUsername((_b = (_a = changes.body) === null || _a === void 0 ? void 0 : _a.from) !== null && _b !== void 0 ? _b : "").map((username) => username.toLowerCase());
+    return usernames.filter((username) => !previous.includes(username.toLowerCase()));
 };
 const acceptActionTypes = {
     issues: ["opened", "edited"],
@@ -40408,6 +40408,18 @@ const wrapError = (context, e) => {
     const status = getStatus(e);
     const reason = e instanceof Error ? e.message : String(e);
     return Object.assign(new Error(`${context}: ${status === undefined ? "" : `[${status}] `}${reason}`), { cause: e });
+};
+// GitHub treats logins case-insensitively, so the keys are matched the same way.
+const lookupSlackId = (mapping, githubName) => {
+    var _a;
+    // Object.entries is used instead of mapping[githubName] because the mapping
+    // is a plain object: "constructor" or "__proto__" would hit Object.prototype.
+    const entries = Object.entries(mapping).filter((entry) => typeof entry[1] === "string" && entry[1] !== "");
+    const target = githubName.toLowerCase();
+    // An exact key wins so that a file listing both "alice" and "Alice"
+    // resolves each of them as written.
+    const hit = (_a = entries.find(([key]) => key === githubName)) !== null && _a !== void 0 ? _a : entries.find(([key]) => key.toLowerCase() === target);
+    return hit === null || hit === void 0 ? void 0 : hit[1];
 };
 const MappingConfigRepositoryImpl = {
     downloadFromUrl: async (url) => {
@@ -64763,13 +64775,12 @@ const parseIgnoredTerms = (raw) => (raw !== null && raw !== void 0 ? raw : "")
     .filter((t) => t.length > 0);
 const convertToSlackUsername = (githubUsernames, mapping) => {
     core_debug(JSON.stringify({ githubUsernames }, null, 2));
-    const slackIds = githubUsernames
-        .map((githubUsername) => mapping[githubUsername])
-        .filter((slackId) => slackId !== undefined);
+    // "@Alice @alice" は同じ Slack ID に解決されるので、重複を除く
+    const slackIds = uniq(githubUsernames.flatMap((githubUsername) => { var _a; return (_a = lookupSlackId(mapping, githubUsername)) !== null && _a !== void 0 ? _a : []; }));
     core_debug(JSON.stringify({ slackIds }, null, 2));
     return slackIds;
 };
-const pickupMentionedSlackIds = (payload, body, mapping) => uniq(convertToSlackUsername(pickupNewlyMentionedUsernames(payload, body !== null && body !== void 0 ? body : ""), mapping));
+const pickupMentionedSlackIds = (payload, body, mapping) => convertToSlackUsername(pickupNewlyMentionedUsernames(payload, body !== null && body !== void 0 ? body : ""), mapping);
 // 作者宛ての通知に本文中のメンションも載せ、1 つのイベントで 2 通にならないようにする
 const withMentionedSlackIds = (authorSlackId, payload, body, mapping) => [
     authorSlackId,
@@ -64793,7 +64804,7 @@ const execPrReviewRequestedMention = async (payload, allInputs, mapping, slackCl
         return;
     }
     const slackMentions = uniq(batch.reviewers.flatMap((reviewer) => {
-        const slackId = mapping[reviewer.name];
+        const slackId = lookupSlackId(mapping, reviewer.name);
         return slackId ? [formatSlackMention(slackId, reviewer.isTeam)] : [];
     }));
     if (slackMentions.length === 0) {
@@ -64918,7 +64929,7 @@ const execReviewReminder = async (allInputs, mapping, slackClient, octokit, owne
     const raw = await fetchOpenReviewRequests(octokit, owner, repo, allInputs.ignoredTerms);
     const entries = raw.map((r) => ({
         ...r,
-        slackId: mapping[r.githubName],
+        slackId: lookupSlackId(mapping, r.githubName),
     }));
     const payload = buildReviewReminderMessage(entries, owner, repo);
     if (!payload) {
