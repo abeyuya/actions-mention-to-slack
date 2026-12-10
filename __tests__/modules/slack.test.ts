@@ -168,7 +168,7 @@ describe("modules/slack", () => {
       [undefined, "reviewer_user commented on"],
     ] as const)("should compose headline for review state '%s'", (state, verb) => {
       const result = buildSlackReviewSubmittedMessage(
-        "U_OWNER",
+        ["U_OWNER"],
         "https://example.com/pr/42",
         "repo",
         42,
@@ -188,7 +188,7 @@ describe("modules/slack", () => {
 
     it("should omit attachments when review body is empty or null", () => {
       const result = buildSlackReviewSubmittedMessage(
-        "U_OWNER",
+        ["U_OWNER"],
         "https://example.com/pr/42",
         "repo",
         42,
@@ -205,7 +205,7 @@ describe("modules/slack", () => {
   describe("buildSlackCommentToAuthorMessage", () => {
     it("should keep only the headline in text/blocks and put the body in a grey-colored attachment", () => {
       const result = buildSlackCommentToAuthorMessage(
-        "U_AUTHOR",
+        ["U_AUTHOR"],
         "https://example.com/pr/42",
         "repo",
         42,
@@ -230,7 +230,7 @@ describe("modules/slack", () => {
 
     it("should omit attachments when the comment body is empty or null", () => {
       const result = buildSlackCommentToAuthorMessage(
-        "U_AUTHOR",
+        ["U_AUTHOR"],
         "https://example.com/pr/42",
         "repo",
         42,
