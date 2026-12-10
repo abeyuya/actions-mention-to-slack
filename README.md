@@ -181,7 +181,7 @@ abeyuya: "XXXXXXXXX"
 github_teamname_A: "slack_member_id_D"
 ```
 
-Keys are matched case-insensitively, like GitHub logins: `@Alice` in a comment resolves through the key `alice`. If the file lists the same name in several letter cases, the key written exactly like the GitHub name wins. Entries with an empty or non-string value are ignored.
+Keys are matched case-insensitively, like GitHub logins: `@Alice` in a comment resolves through the key `alice`. If the file lists the same name in several letter cases, the key written exactly like the GitHub name wins; otherwise the first one in the file is used. Entries with an empty or non-string value are ignored.
 
 ## Local AI PR review (optional)
 

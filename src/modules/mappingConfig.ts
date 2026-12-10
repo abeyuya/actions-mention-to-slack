@@ -32,7 +32,7 @@ export type MappingFile = {
   [githugUsername: string]: string | undefined;
 };
 
-// GitHub logins and team slugs are case-insensitive, so the keys are too.
+// GitHub treats logins case-insensitively, so the keys are matched the same way.
 export const lookupSlackId = (
   mapping: MappingFile,
   githubName: string,

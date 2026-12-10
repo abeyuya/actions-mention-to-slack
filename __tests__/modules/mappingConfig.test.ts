@@ -44,6 +44,7 @@ describe("mappingConfig", () => {
       [
         'alice: "U_ALICE"',
         'Org/Team-Slug: "S_TEAM"',
+        'Backend Team: "S_BACKEND"',
         'bob: "U_BOB_LOWER"',
         'Bob: "U_BOB_UPPER"',
         "numeric: 12345",
@@ -58,6 +59,7 @@ describe("mappingConfig", () => {
       ["ALICE", "U_ALICE"],
       ["org/team-slug", "S_TEAM"],
       ["ORG/Team-Slug", "S_TEAM"],
+      ["backend team", "S_BACKEND"],
     ])("resolves %s regardless of letter case", (githubName, expected) => {
       expect(lookupSlackId(mapping, githubName)).toEqual(expected);
     });
