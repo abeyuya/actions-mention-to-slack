@@ -85,6 +85,9 @@ export const convertGithubMarkdownToSlackMrkdwn = (
   body: string | null | undefined,
 ): string => (body ? slackifyMarkdown(body).trimEnd() : "");
 
+export const formatSlackMention = (slackId: string, isTeam: boolean): string =>
+  isTeam ? `<!subteam^${slackId}>` : `<@${slackId}>`;
+
 // 純正 GitHub Slack 連携の表記に揃える: `[<repo>#<number>] <title>`
 export const formatIssueRef = (
   repoShortName: string,
@@ -132,7 +135,7 @@ export const buildSlackPostMessage = (
 };
 
 export const buildSlackReviewRequestedMessage = (
-  reviewerSlackMention: string,
+  reviewerSlackMentions: string[],
   url: string,
   repoShortName: string,
   prNumber: number,
@@ -140,7 +143,7 @@ export const buildSlackReviewRequestedMessage = (
   requester: string,
 ): SlackPostPayload => {
   const refLink = formatIssueRefLink(url, repoShortName, prNumber, prTitle);
-  const headline = `${reviewerSlackMention} ${requester} requested your review on ${refLink}`;
+  const headline = `${reviewerSlackMentions.join(" ")} ${requester} requested your review on ${refLink}`;
   return {
     text: headline,
     blocks: [buildSection(headline)],

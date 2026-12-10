@@ -1,0 +1,152 @@
+import { debug, warning } from "@actions/core";
+import type { getOctokit } from "@actions/github";
+import { sleep } from "./sleep.js";
+
+export type Reviewer = {
+  name: string;
+  isTeam: boolean;
+};
+
+type ReviewRequestBatch = {
+  isLeader: boolean;
+  reviewers: Reviewer[];
+};
+
+type ReviewRequestTarget = {
+  requested_reviewer?: { login?: string | null } | null;
+  requested_team?: { name?: string | null } | null;
+};
+
+type IssueEventLike = ReviewRequestTarget & {
+  id?: number | null;
+  event?: string | null;
+  created_at?: string | null;
+  actor?: { login?: string | null } | null;
+  review_requester?: { login?: string | null } | null;
+};
+
+// 複数人への同時依頼は同一リクエストで記録されるためほぼ同時刻になる。
+// 秒境界をまたぐケースと、API で 1 人ずつ連続依頼するツールを拾うための許容幅。
+const BATCH_GAP_MS = 2000;
+
+// 代表の実行だけが取得に失敗する・自分の依頼をまだ読めないと、投稿を見送った
+// 他の実行のレビュアーに通知が届かなくなるため、1 人分に倒す前に取り直す。
+const RETRY_DELAYS_MS = [1000, 2000];
+
+export const reviewerOf = (target: ReviewRequestTarget): Reviewer | null => {
+  if (target.requested_reviewer?.login) {
+    return { name: target.requested_reviewer.login, isTeam: false };
+  }
+  if (target.requested_team?.name) {
+    return { name: target.requested_team.name, isTeam: true };
+  }
+  return null;
+};
+
+const isSameReviewer = (a: Reviewer, b: Reviewer): boolean =>
+  a.name === b.name && a.isTeam === b.isTeam;
+
+/**
+ * 自分の依頼が見つからない場合は null。
+ * `requestedAt` は実行を起動した依頼の時刻 (ms)。同じレビュアーへの依頼が複数ある
+ * ときに、起動元の依頼を特定するために使う。
+ */
+export const pickReviewRequestBatch = (
+  events: IssueEventLike[],
+  requester: string,
+  me: Reviewer,
+  requestedAt = Number.NaN,
+): ReviewRequestBatch | null => {
+  // 同時依頼は created_at が同値になる。代表の判定が実行ごとに食い違うと通知が
+  // 欠落するため、レスポンスの並びに頼らず id で順序を確定させる。
+  const ordered = [...events].sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+
+  const requests = ordered.flatMap((event) => {
+    if (event.event !== "review_requested") return [];
+    const actor = event.review_requester?.login ?? event.actor?.login;
+    if (actor !== requester) return [];
+    const reviewer = reviewerOf(event);
+    const at = Date.parse(event.created_at ?? "");
+    if (!reviewer || Number.isNaN(at)) return [];
+    return [{ reviewer, at }];
+  });
+
+  const mine = requests.map(({ reviewer }) => isSameReviewer(reviewer, me));
+  // 実行がキュー待ちの間に同じレビュアーが再依頼されると、最新の依頼は別の実行の
+  // ものになる。起動元の依頼を取り違えると元のグループの通知が欠落する。
+  const triggeredIndex = requests
+    .map(({ at }, i) => mine[i] && Math.abs(at - requestedAt) <= BATCH_GAP_MS)
+    .lastIndexOf(true);
+  const myIndex =
+    triggeredIndex === -1 ? mine.lastIndexOf(true) : triggeredIndex;
+  if (myIndex === -1) return null;
+
+  const isChainedToNext = (i: number): boolean =>
+    requests[i + 1].at - requests[i].at <= BATCH_GAP_MS;
+
+  let start = myIndex;
+  while (start > 0 && isChainedToNext(start - 1)) start--;
+  let end = myIndex;
+  while (end < requests.length - 1 && isChainedToNext(end)) end++;
+
+  const reviewers: Reviewer[] = [];
+  for (const { reviewer } of requests.slice(start, end + 1)) {
+    if (!reviewers.some((r) => isSameReviewer(r, reviewer))) {
+      reviewers.push(reviewer);
+    }
+  }
+
+  return {
+    // 先頭ではなく末尾を代表にする。イベント一覧への反映が遅れて一部の実行が
+    // 後続の依頼を見落としても、通知の欠落ではなく重複に倒れるため。
+    isLeader: myIndex === end,
+    reviewers,
+  };
+};
+
+/**
+ * 同時依頼を特定できない場合は通知を落とさないよう、自分 1 人だけのバッチを返す。
+ */
+export const fetchReviewRequestBatch = async (
+  octokit: ReturnType<typeof getOctokit>,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  requester: string,
+  me: Reviewer,
+  requestedAt?: number,
+): Promise<ReviewRequestBatch> => {
+  for (let attempt = 0; ; attempt++) {
+    const delay = RETRY_DELAYS_MS[attempt];
+
+    try {
+      const events = await octokit.paginate(octokit.rest.issues.listEvents, {
+        owner,
+        repo,
+        issue_number: prNumber,
+        per_page: 100,
+      });
+
+      const batch = pickReviewRequestBatch(events, requester, me, requestedAt);
+      if (batch) return batch;
+      if (delay === undefined) {
+        debug(
+          "The review request of this run is not in the pull request events",
+        );
+        break;
+      }
+    } catch (e) {
+      if (delay === undefined) {
+        const reason = e instanceof Error ? e.message : String(e);
+        warning(
+          `Failed to fetch review request events: ${reason}. Falling back to a notification per reviewer. Grant \`pull-requests: read\` to the job to combine them.`,
+        );
+        break;
+      }
+    }
+
+    await sleep(delay);
+  }
+
+  return { isLeader: true, reviewers: [me] };
+};

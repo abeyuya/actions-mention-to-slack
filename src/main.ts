@@ -18,11 +18,16 @@ import {
   type ReminderEntry,
 } from "./modules/reviewReminder.js";
 import {
+  fetchReviewRequestBatch,
+  reviewerOf,
+} from "./modules/reviewRequest.js";
+import {
   buildSlackCommentToAuthorMessage,
   buildSlackErrorMessage,
   buildSlackPostMessage,
   buildSlackReviewRequestedMessage,
   buildSlackReviewSubmittedMessage,
+  formatSlackMention,
   type SlackPostPayload,
   SlackRepositoryImpl,
 } from "./modules/slack.js";
@@ -78,50 +83,59 @@ export const convertToSlackUsername = (
   return slackIds;
 };
 
-const getSlackMention = (
-  requestedSlackUserId: string,
-  requestedSlackUserGroupId: string,
-): string => {
-  if (requestedSlackUserId) {
-    return `<@${requestedSlackUserId}>`;
-  }
-
-  return `<!subteam^${requestedSlackUserGroupId}>`;
-};
-
 export const execPrReviewRequestedMention = async (
   payload: typeof context.payload,
   allInputs: AllInputs,
   mapping: MappingFile,
   slackClient: Pick<typeof SlackRepositoryImpl, "postToSlack">,
+  octokit: ReturnType<typeof getOctokit>,
 ): Promise<void> => {
-  const requestedGithubUsername = payload.requested_reviewer?.login;
-  const requestedGithubTeam = payload.requested_team?.name;
+  const { requested_reviewer, requested_team } = payload;
+  const me = reviewerOf({ requested_reviewer, requested_team });
 
-  if (!requestedGithubUsername && !requestedGithubTeam) {
+  if (!me) {
     throw new Error("Can not find review requested user or team.");
   }
 
-  const slackUserIds = convertToSlackUsername(
-    [requestedGithubUsername],
-    mapping,
-  );
-  const slackUserGroupIds = convertToSlackUsername(
-    [requestedGithubTeam],
-    mapping,
+  const info = pickupInfoFromGithubPayload(payload);
+
+  // GitHub はレビュアー 1 人ごとに review_requested を発火するため、同時に依頼された
+  // 分を 1 通にまとめ、代表の実行だけが通知する。
+  const batch = await fetchReviewRequestBatch(
+    octokit,
+    payload.repository?.owner?.login ?? "",
+    info.repoShortName,
+    info.number,
+    info.senderName,
+    me,
+    Date.parse(payload.pull_request?.updated_at ?? ""),
   );
 
-  if (slackUserIds.length === 0 && slackUserGroupIds.length === 0) {
+  if (!batch.isLeader) {
     debug(
-      "finish execPrReviewRequestedMention because slackUserIds and slackUserGroupIds length === 0",
+      "finish execPrReviewRequestedMention because another run notifies this batch",
     );
     return;
   }
 
-  const info = pickupInfoFromGithubPayload(payload);
-  const slackMention = getSlackMention(slackUserIds[0], slackUserGroupIds[0]);
+  const slackMentions = [
+    ...new Set(
+      batch.reviewers.flatMap((reviewer) => {
+        const slackId = mapping[reviewer.name];
+        return slackId ? [formatSlackMention(slackId, reviewer.isTeam)] : [];
+      }),
+    ),
+  ];
+
+  if (slackMentions.length === 0) {
+    debug(
+      "finish execPrReviewRequestedMention because no reviewer is listed in mapping",
+    );
+    return;
+  }
+
   const slackPayload = buildSlackReviewRequestedMessage(
-    slackMention,
+    slackMentions,
     info.url,
     info.repoShortName,
     info.number,
@@ -499,6 +513,7 @@ export const main = async (): Promise<void> => {
         allInputs,
         mapping,
         SlackRepositoryImpl,
+        getOctokit(repoToken),
       );
       debug("finish execPrReviewRequestedMention()");
       return;

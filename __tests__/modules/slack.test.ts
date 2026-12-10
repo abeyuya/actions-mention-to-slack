@@ -129,7 +129,7 @@ describe("modules/slack", () => {
   describe("buildSlackReviewRequestedMessage", () => {
     it("composes the headline in official GitHub Slack style without quoting PR body", () => {
       const result = buildSlackReviewRequestedMessage(
-        "<@U_REVIEWER>",
+        ["<@U_REVIEWER>"],
         "https://example.com/pr/42",
         "repo",
         42,
@@ -142,6 +142,21 @@ describe("modules/slack", () => {
       expect(result.text).toEqual(expectedHeadline);
       expect(sectionTexts(result.blocks)).toEqual([expectedHeadline]);
       expect(result.attachments).toEqual([]);
+    });
+
+    it("lists every reviewer mention before the requester", () => {
+      const result = buildSlackReviewRequestedMessage(
+        ["<@U_A>", "<@U_B>", "<!subteam^S_TEAM>"],
+        "https://example.com/pr/42",
+        "repo",
+        42,
+        "Fix bug",
+        "requester_user",
+      );
+
+      expect(result.text).toEqual(
+        "<@U_A> <@U_B> <!subteam^S_TEAM> requester_user requested your review on <https://example.com/pr/42|[repo#42] Fix bug>",
+      );
     });
   });
 
