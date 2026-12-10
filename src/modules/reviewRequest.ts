@@ -29,8 +29,8 @@ type IssueEventLike = ReviewRequestTarget & {
 // 秒境界をまたぐケースと、API で 1 人ずつ連続依頼するツールを拾うための許容幅。
 const BATCH_GAP_MS = 2000;
 
-// 代表の実行だけが取得に失敗する・自分の依頼をまだ読めないと、投稿を見送った
-// 他の実行のレビュアーに通知が届かなくなるため、1 人分に倒す前に取り直す。
+// 取得に失敗した・自分の依頼をまだ読めないときの送り先は、以前から依頼中の人も
+// 含めて重複しやすいため、その前に取り直す。
 const RETRY_DELAYS_MS = [1000, 2000];
 
 export const reviewerOf = (target: ReviewRequestTarget): Reviewer | null => {
@@ -45,6 +45,28 @@ export const reviewerOf = (target: ReviewRequestTarget): Reviewer | null => {
 
 const isSameReviewer = (a: Reviewer, b: Reviewer): boolean =>
   a.name === b.name && a.isTeam === b.isTeam;
+
+const uniqReviewers = (reviewers: Reviewer[]): Reviewer[] =>
+  reviewers.filter(
+    (reviewer, i) =>
+      reviewers.findIndex((r) => isSameReviewer(r, reviewer)) === i,
+  );
+
+type PullRequestLike = {
+  requested_reviewers?: { login?: string | null }[] | null;
+  requested_teams?: { name?: string | null }[] | null;
+};
+
+export const pendingReviewersOf = (
+  pullRequest: PullRequestLike | undefined,
+): Reviewer[] => [
+  ...(pullRequest?.requested_reviewers ?? []).flatMap((r) =>
+    r.login ? [{ name: r.login, isTeam: false }] : [],
+  ),
+  ...(pullRequest?.requested_teams ?? []).flatMap((t) =>
+    t.name ? [{ name: t.name, isTeam: true }] : [],
+  ),
+];
 
 /**
  * 自分の依頼が見つからない場合は null。
@@ -89,12 +111,9 @@ export const pickReviewRequestBatch = (
   let end = myIndex;
   while (end < requests.length - 1 && isChainedToNext(end)) end++;
 
-  const reviewers: Reviewer[] = [];
-  for (const { reviewer } of requests.slice(start, end + 1)) {
-    if (!reviewers.some((r) => isSameReviewer(r, reviewer))) {
-      reviewers.push(reviewer);
-    }
-  }
+  const reviewers = uniqReviewers(
+    requests.slice(start, end + 1).map(({ reviewer }) => reviewer),
+  );
 
   return {
     // 先頭ではなく末尾を代表にする。イベント一覧への反映が遅れて一部の実行が
@@ -105,7 +124,8 @@ export const pickReviewRequestBatch = (
 };
 
 /**
- * 同時依頼を特定できない場合は通知を落とさないよう、自分 1 人だけのバッチを返す。
+ * 同時依頼を特定できない場合は、`pending` (イベント発生時点で依頼中のレビュアー) と
+ * 自分をまとめたバッチを返す。
  */
 export const fetchReviewRequestBatch = async (
   octokit: ReturnType<typeof getOctokit>,
@@ -114,6 +134,7 @@ export const fetchReviewRequestBatch = async (
   prNumber: number,
   requester: string,
   me: Reviewer,
+  pending: Reviewer[],
   requestedAt?: number,
 ): Promise<ReviewRequestBatch> => {
   for (let attempt = 0; ; attempt++) {
@@ -139,7 +160,7 @@ export const fetchReviewRequestBatch = async (
       if (delay === undefined) {
         const reason = e instanceof Error ? e.message : String(e);
         warning(
-          `Failed to fetch review request events: ${reason}. Falling back to a notification per reviewer. Grant \`pull-requests: read\` to the job to combine them.`,
+          `Failed to fetch review request events: ${reason}. Falling back to notifying every pending reviewer of this run. Grant \`pull-requests: read\` to the job to combine them.`,
         );
         break;
       }
@@ -148,5 +169,9 @@ export const fetchReviewRequestBatch = async (
     await sleep(delay);
   }
 
-  return { isLeader: true, reviewers: [me] };
+  // 代表の実行が自分の依頼を特定できなくても、他の実行は代表が通知すると判断して
+  // 投稿を見送る。同時依頼の分はまとめてイベント一覧に反映されるため、ここでは
+  // 一覧に頼らず payload の依頼中レビュアー全員に送る。以前から依頼中の人への
+  // 重複は許容し、欠落を避ける。
+  return { isLeader: true, reviewers: uniqReviewers([...pending, me]) };
 };

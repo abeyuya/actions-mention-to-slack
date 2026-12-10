@@ -506,6 +506,72 @@ describe("src/main", () => {
         expect.stringContaining("Resource not accessible by integration"),
       );
     });
+
+    describe("when the last request's run can not identify its request", () => {
+      const pendingPayload = (requested: Partial<typeof context.payload>) => {
+        const payload = buildPayload(requested);
+        return {
+          ...payload,
+          pull_request: {
+            ...payload.pull_request,
+            requested_reviewers: [
+              { login: "github_user_1" },
+              { login: "github_user_2" },
+            ],
+            requested_teams: [{ name: "github_team_1" }],
+          },
+        };
+      };
+
+      it("notifies every pending reviewer so the others that saw the batch are not dropped", async () => {
+        const slackMock = {
+          postToSlack: vi.fn(),
+        };
+        const batch = [
+          requestEvent({ requested_reviewer: { login: "github_user_1" } }),
+          requestEvent({ requested_reviewer: { login: "github_user_2" } }),
+        ];
+
+        await exec(
+          pendingPayload({ requested_reviewer: { login: "github_user_2" } }),
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          buildOctokit([]),
+        );
+        await exec(
+          pendingPayload({ requested_reviewer: { login: "github_user_1" } }),
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          buildOctokit(batch),
+        );
+
+        expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+        expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+          `<@slack_user_1> <@slack_user_2> <!subteam^slack_usergroup_1> ${expectedHeadlineTail}`,
+        );
+      });
+
+      it("notifies every pending reviewer when the events can not be fetched", async () => {
+        const slackMock = {
+          postToSlack: vi.fn(),
+        };
+
+        await exec(
+          pendingPayload({ requested_team: { name: "github_team_1" } }),
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          buildOctokit(new Error("Server Error")),
+        );
+
+        expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
+        expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+          `<@slack_user_1> <@slack_user_2> <!subteam^slack_usergroup_1> ${expectedHeadlineTail}`,
+        );
+      });
+    });
   });
 
   describe("execNormalMention", () => {

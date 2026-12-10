@@ -1,4 +1,5 @@
 import {
+  pendingReviewersOf,
   pickReviewRequestBatch,
   type Reviewer,
 } from "../../src/modules/reviewRequest.js";
@@ -171,5 +172,17 @@ describe("pickReviewRequestBatch", () => {
 
     expect(pickReviewRequestBatch(events, "requester", user("bob"))).toBeNull();
     expect(pickReviewRequestBatch([], "requester", user("bob"))).toBeNull();
+  });
+});
+
+describe("pendingReviewersOf", () => {
+  it("lists the requested users and teams of the pull request", () => {
+    expect(
+      pendingReviewersOf({
+        requested_reviewers: [{ login: "alice" }, { login: null }],
+        requested_teams: [{ name: "core" }],
+      }),
+    ).toEqual([user("alice"), team("core")]);
+    expect(pendingReviewersOf(undefined)).toEqual([]);
   });
 });
