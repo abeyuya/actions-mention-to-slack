@@ -144,16 +144,37 @@ describe("src/main", () => {
       ...requested,
     });
 
-    const buildOctokit = (events: unknown[] | Error = []) => {
+    // 取得ごとの結果を順に返し、尽きたら最後の結果を返し続ける
+    const buildOctokit = (...results: (unknown[] | Error)[]) => {
+      let call = 0;
       const paginate = vi.fn(async () => {
-        if (events instanceof Error) throw events;
-        return events;
+        const result = results[Math.min(call++, results.length - 1)] ?? [];
+        if (result instanceof Error) throw result;
+        return result;
       });
       return {
         paginate,
         rest: { issues: { listEvents: vi.fn() } },
       } as any;
     };
+
+    // リトライ待ちの sleep を実時間で待たないよう、タイマーを進めきってから結果を受け取る
+    const exec = async (
+      ...args: Parameters<typeof execPrReviewRequestedMention>
+    ) => {
+      const result = execPrReviewRequestedMention(...args);
+      await vi.runAllTimersAsync();
+      return result;
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.mocked(warning).mockClear();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
 
     const expectedHeadlineTail =
       "sender_github_username requested your review on <pr_url|[github-actions-test#1] pr_title>";
@@ -163,7 +184,7 @@ describe("src/main", () => {
         postToSlack: vi.fn(),
       };
 
-      await execPrReviewRequestedMention(
+      await exec(
         buildPayload({ requested_reviewer: { login: "github_user_1" } }),
         dummyInputs,
         dummyMapping,
@@ -185,7 +206,7 @@ describe("src/main", () => {
         postToSlack: vi.fn(),
       };
 
-      await execPrReviewRequestedMention(
+      await exec(
         buildPayload({
           requested_reviewer: { login: "github_user_not_linsted" },
         }),
@@ -203,7 +224,7 @@ describe("src/main", () => {
         postToSlack: vi.fn(),
       };
 
-      await execPrReviewRequestedMention(
+      await exec(
         buildPayload({ requested_team: { name: "github_team_1" } }),
         dummyInputs,
         dummyMapping,
@@ -236,7 +257,7 @@ describe("src/main", () => {
         };
         const octokit = buildOctokit(batchEvents);
 
-        await execPrReviewRequestedMention(
+        await exec(
           buildPayload({ requested_reviewer: { login: "github_user_2" } }),
           dummyInputs,
           dummyMapping,
@@ -264,14 +285,14 @@ describe("src/main", () => {
           postToSlack: vi.fn(),
         };
 
-        await execPrReviewRequestedMention(
+        await exec(
           buildPayload({ requested_reviewer: { login: "github_user_1" } }),
           dummyInputs,
           dummyMapping,
           slackMock,
           buildOctokit(batchEvents),
         );
-        await execPrReviewRequestedMention(
+        await exec(
           buildPayload({ requested_team: { name: "github_team_1" } }),
           dummyInputs,
           dummyMapping,
@@ -287,7 +308,7 @@ describe("src/main", () => {
           postToSlack: vi.fn(),
         };
 
-        await execPrReviewRequestedMention(
+        await exec(
           buildPayload({
             requested_reviewer: { login: "github_user_not_listed" },
           }),
@@ -309,19 +330,106 @@ describe("src/main", () => {
       });
     });
 
+    it("mentions a Slack ID once when several reviewers map to it", async () => {
+      const slackMock = {
+        postToSlack: vi.fn(),
+      };
+
+      await exec(
+        buildPayload({ requested_reviewer: { login: "github_user_2" } }),
+        dummyInputs,
+        { github_user_1: "slack_user_1", github_user_2: "slack_user_1" },
+        slackMock,
+        buildOctokit([
+          requestEvent({ requested_reviewer: { login: "github_user_1" } }),
+          requestEvent({ requested_reviewer: { login: "github_user_2" } }),
+        ]),
+      );
+
+      expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+        `<@slack_user_1> ${expectedHeadlineTail}`,
+      );
+    });
+
+    it("picks the request that triggered the run when the reviewer is re-requested later", async () => {
+      const slackMock = {
+        postToSlack: vi.fn(),
+      };
+
+      await exec(
+        {
+          ...buildPayload({ requested_reviewer: { login: "github_user_2" } }),
+          pull_request: {
+            title: "pr_title",
+            html_url: "pr_url",
+            number: 1,
+            updated_at: "2026-05-17T12:00:00Z",
+          },
+        },
+        dummyInputs,
+        dummyMapping,
+        slackMock,
+        buildOctokit([
+          requestEvent({ requested_reviewer: { login: "github_user_1" } }),
+          requestEvent({ requested_reviewer: { login: "github_user_2" } }),
+          requestEvent(
+            { requested_reviewer: { login: "github_user_2" } },
+            "2026-05-17T12:00:40Z",
+          ),
+        ]),
+      );
+
+      expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+        `<@slack_user_1> <@slack_user_2> ${expectedHeadlineTail}`,
+      );
+    });
+
+    it("retries when the events can not be fetched or do not contain this run's request yet", async () => {
+      const slackMock = {
+        postToSlack: vi.fn(),
+      };
+      const octokit = buildOctokit(
+        new Error("secondary rate limit"),
+        [requestEvent({ requested_reviewer: { login: "github_user_1" } })],
+        [
+          requestEvent({ requested_reviewer: { login: "github_user_1" } }),
+          requestEvent({ requested_reviewer: { login: "github_user_2" } }),
+        ],
+      );
+
+      await exec(
+        buildPayload({ requested_reviewer: { login: "github_user_2" } }),
+        dummyInputs,
+        dummyMapping,
+        slackMock,
+        octokit,
+      );
+
+      expect(octokit.paginate).toHaveBeenCalledTimes(3);
+      expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+        `<@slack_user_1> <@slack_user_2> ${expectedHeadlineTail}`,
+      );
+      expect(warning).not.toHaveBeenCalled();
+    });
+
     it("falls back to a single notification when the events can not be fetched", async () => {
       const slackMock = {
         postToSlack: vi.fn(),
       };
 
-      await execPrReviewRequestedMention(
+      const octokit = buildOctokit(
+        new Error("Resource not accessible by integration"),
+      );
+
+      await exec(
         buildPayload({ requested_reviewer: { login: "github_user_1" } }),
         dummyInputs,
         dummyMapping,
         slackMock,
-        buildOctokit(new Error("Resource not accessible by integration")),
+        octokit,
       );
 
+      expect(octokit.paginate).toHaveBeenCalledTimes(3);
       expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
       expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
         `<@slack_user_1> ${expectedHeadlineTail}`,

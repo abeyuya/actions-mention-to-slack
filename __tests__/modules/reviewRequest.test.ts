@@ -106,6 +106,44 @@ describe("pickReviewRequestBatch", () => {
     });
   });
 
+  it("picks the request made at the given time when the reviewer is re-requested later", () => {
+    const events = [
+      requested(user("alice"), 0),
+      requested(user("bob"), 0),
+      requested(user("bob"), 40),
+    ];
+
+    expect(
+      pickReviewRequestBatch(
+        events,
+        "requester",
+        user("bob"),
+        Date.parse(at(1)),
+      ),
+    ).toEqual({ isLeader: true, reviewers: [user("alice"), user("bob")] });
+    expect(
+      pickReviewRequestBatch(
+        events,
+        "requester",
+        user("bob"),
+        Date.parse(at(40)),
+      ),
+    ).toEqual({ isLeader: true, reviewers: [user("bob")] });
+  });
+
+  it("falls back to the latest request when none was made around the given time", () => {
+    const events = [requested(user("alice"), 0), requested(user("alice"), 40)];
+
+    expect(
+      pickReviewRequestBatch(
+        events,
+        "requester",
+        user("alice"),
+        Date.parse(at(20)),
+      ),
+    ).toEqual({ isLeader: true, reviewers: [user("alice")] });
+  });
+
   it("ignores other event types and requests made by someone else", () => {
     const events = [
       requested(user("alice"), 0, "someone_else"),

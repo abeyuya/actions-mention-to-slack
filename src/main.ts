@@ -108,6 +108,7 @@ export const execPrReviewRequestedMention = async (
     info.number,
     info.senderName,
     me,
+    Date.parse(payload.pull_request?.updated_at ?? ""),
   );
 
   if (!batch.isLeader) {
@@ -117,10 +118,14 @@ export const execPrReviewRequestedMention = async (
     return;
   }
 
-  const slackMentions = batch.reviewers.flatMap((reviewer) => {
-    const slackId = mapping[reviewer.name];
-    return slackId ? [formatSlackMention(slackId, reviewer.isTeam)] : [];
-  });
+  const slackMentions = [
+    ...new Set(
+      batch.reviewers.flatMap((reviewer) => {
+        const slackId = mapping[reviewer.name];
+        return slackId ? [formatSlackMention(slackId, reviewer.isTeam)] : [];
+      }),
+    ),
+  ];
 
   if (slackMentions.length === 0) {
     debug(
