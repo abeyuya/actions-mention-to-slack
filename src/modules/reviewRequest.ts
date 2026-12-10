@@ -160,19 +160,24 @@ export const fetchReviewRequestBatch = async (
       const batch = pickReviewRequestBatch(events, requester, me, requestedAt);
       if (batch) return batch;
       if (delay === undefined) {
+        // 自分の依頼が見えているのに依頼者が一致しないなら、反映の遅れではない。
+        // 他の実行も同じく特定できず各自が送るため、全員に広げると重複が増えるだけになる。
+        if (isRequestedAround(events, me, requestedAt)) {
+          debug(
+            "The review request of this run was made by someone other than the sender",
+          );
+          return alone;
+        }
         debug(
           "The review request of this run is not in the pull request events",
         );
-        // 自分の依頼が見えているのに依頼者が一致しないなら、反映の遅れではない。
-        // 他の実行も同じく特定できず各自が送るため、全員に広げると重複が増えるだけになる。
-        return isRequestedAround(events, me, requestedAt)
-          ? alone
-          : everyPending;
+        return everyPending;
       }
     } catch (e) {
-      // 権限不足は全実行で同じく失敗し、どの実行も投稿を見送らない。
-      const isPermanent = isPermissionError(e);
-      if (isPermanent || delay === undefined) {
+      // 一時的な 404 もあり得るため、権限不足かどうかは取り直しきってから判断する。
+      if (delay === undefined) {
+        // 権限不足は全実行で同じく失敗し、どの実行も投稿を見送らない。
+        const isPermanent = isPermissionError(e);
         const reason = e instanceof Error ? e.message : String(e);
         warning(
           isPermanent
@@ -217,6 +222,9 @@ const isRequestedAround = (
     return (
       reviewer !== null &&
       isSameReviewer(reviewer, me) &&
-      Math.abs(Date.parse(event.created_at ?? "") - requestedAt) <= BATCH_GAP_MS
+      // 起動元の時刻が分からなければ、時刻で絞らずに判断する
+      (Number.isNaN(requestedAt) ||
+        Math.abs(Date.parse(event.created_at ?? "") - requestedAt) <=
+          BATCH_GAP_MS)
     );
   });

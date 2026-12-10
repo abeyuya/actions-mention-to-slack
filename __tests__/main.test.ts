@@ -480,7 +480,7 @@ describe("src/main", () => {
       expect(warning).not.toHaveBeenCalled();
     });
 
-    it("posts a message per reviewer without retrying when the token can not read the events", async () => {
+    it("posts a message per reviewer when the token can not read the events", async () => {
       const slackMock = {
         postToSlack: vi.fn(),
       };
@@ -508,7 +508,7 @@ describe("src/main", () => {
           slackMock,
           octokit,
         );
-        expect(octokit.paginate).toHaveBeenCalledTimes(1);
+        expect(octokit.paginate).toHaveBeenCalledTimes(3);
       }
 
       expect(slackMock.postToSlack.mock.calls.map((call) => call[1])).toEqual([
@@ -564,6 +564,63 @@ describe("src/main", () => {
         expect(slackMock.postToSlack).toHaveBeenCalledTimes(1);
         expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
           `<@slack_user_1> <@slack_user_2> <!subteam^slack_usergroup_1> ${expectedHeadlineTail}`,
+        );
+      });
+
+      it("retries a 404 before treating it as missing permission", async () => {
+        const slackMock = {
+          postToSlack: vi.fn(),
+        };
+        const octokit = buildOctokit(
+          Object.assign(new Error("Not Found"), { status: 404 }),
+          [
+            requestEvent({ requested_reviewer: { login: "github_user_1" } }),
+            requestEvent({ requested_reviewer: { login: "github_user_2" } }),
+          ],
+        );
+
+        await exec(
+          pendingPayload({ requested_reviewer: { login: "github_user_2" } }),
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          octokit,
+        );
+
+        expect(octokit.paginate).toHaveBeenCalledTimes(2);
+        expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+          `<@slack_user_1> <@slack_user_2> ${expectedHeadlineTail}`,
+        );
+      });
+
+      it("notifies only its reviewer when the request was made by someone else and the request time is unknown", async () => {
+        const slackMock = {
+          postToSlack: vi.fn(),
+        };
+        const payload = pendingPayload({
+          requested_reviewer: { login: "github_user_2" },
+        });
+
+        await exec(
+          {
+            ...payload,
+            pull_request: { ...payload.pull_request, updated_at: undefined },
+          },
+          dummyInputs,
+          dummyMapping,
+          slackMock,
+          buildOctokit([
+            {
+              ...requestEvent({
+                requested_reviewer: { login: "github_user_2" },
+              }),
+              actor: { login: "someone_else" },
+            },
+          ]),
+        );
+
+        expect(slackMock.postToSlack.mock.calls[0][1]).toEqual(
+          `<@slack_user_2> ${expectedHeadlineTail}`,
         );
       });
 
